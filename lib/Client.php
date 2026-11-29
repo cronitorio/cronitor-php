@@ -15,6 +15,8 @@ class Client
     public $monitors;
     public $environment;
     public $dsn;
+    public $ingestKey;
+    public $ingestUrl;
     public $release;
     public $captureExceptions = true;
     public $errorApps;
@@ -28,6 +30,8 @@ class Client
         $optApiVersion = $apiVersion;
         $optEnvironment = $environment;
         $optDsn = null;
+        $optIngestKey = null;
+        $optIngestUrl = null;
         $optRelease = null;
         $optCaptureExceptions = true;
 
@@ -36,6 +40,8 @@ class Client
             $optApiVersion = isset($options['apiVersion']) ? $options['apiVersion'] : null;
             $optEnvironment = isset($options['environment']) ? $options['environment'] : $environment;
             $optDsn = array_key_exists('dsn', $options) ? $options['dsn'] : null;
+            $optIngestKey = array_key_exists('ingestKey', $options) ? $options['ingestKey'] : null;
+            $optIngestUrl = array_key_exists('ingestUrl', $options) ? $options['ingestUrl'] : null;
             $optRelease = array_key_exists('release', $options) ? $options['release'] : null;
             $optCaptureExceptions = array_key_exists('captureExceptions', $options)
                 ? (bool) $options['captureExceptions']
@@ -46,6 +52,8 @@ class Client
         $this->apiVersion = $optApiVersion ?: getenv('CRONITOR_API_VERSION');
         $this->environment = $optEnvironment ?: getenv('CRONITOR_ENVIRONMENT') ?: null;
         $this->dsn = $optDsn !== null ? $optDsn : (getenv('CRONITOR_DSN') ?: null);
+        $this->ingestKey = $optIngestKey;
+        $this->ingestUrl = $optIngestUrl !== null ? $optIngestUrl : (getenv('CRONITOR_INGEST_URL') ?: null);
         $this->release = $optRelease !== null ? $optRelease : (getenv('CRONITOR_RELEASE') ?: null);
         $this->captureExceptions = $optCaptureExceptions;
         $this->config = getenv('CRONITOR_CONFIG') ?: null;
@@ -72,6 +80,14 @@ class Client
     public function errorGroup($key)
     {
         return new ErrorGroup($key, $this->apiKey, $this->apiVersion);
+    }
+
+    public function envelopeCredentials()
+    {
+        if (is_string($this->ingestKey) && trim($this->ingestKey) !== '') {
+            return Ingest::credentialsFromKey($this->ingestKey, $this->ingestUrl);
+        }
+        return Ingest::parseDsn($this->dsn);
     }
 
     public function captureException($throwable, $options = [])
@@ -220,7 +236,7 @@ class Client
                 ? (bool) $options['captureExceptions']
                 : (bool) $this->captureExceptions;
 
-            if ($shouldCapture && Ingest::parseDsn($this->dsn) !== null) {
+            if ($shouldCapture && $this->envelopeCredentials() !== null) {
                 $this->captureException($e, [
                     'monitor' => $key,
                     'series' => $series,

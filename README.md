@@ -63,14 +63,15 @@ $monitor->ping(['state' => 'complete', 'metrics' => ['count' => 1000, 'error_cou
 
 ## Error Tracking
 
-Cronitor captures exceptions and messages natively using your Error App DSN and sends them as gzipped Sentry envelopes. Failures are logged and never thrown into application code.
+Cronitor captures exceptions and messages natively using your Error App ingest key and sends them as gzipped envelopes to `/e`. Failures are logged and never thrown into application code.
 
-Configure `dsn` (or the `CRONITOR_DSN` environment variable) using the DSN from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. An API key is not required for capture.
+Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`. An API key is not required for capture.
 
 ```php
 $cronitor = new Cronitor\Client(null, [
     'environment' => 'production',                         // or CRONITOR_ENVIRONMENT
-    'dsn' => 'https://<ingest_key>@cronitor.link/1',       // or CRONITOR_DSN
+    'ingestKey' => '<ingest_key>',
+    // 'ingestUrl' => 'https://cronitor.link', // optional
     'release' => '2.4.1',                                  // or CRONITOR_RELEASE
 ]);
 ```
@@ -103,13 +104,13 @@ $monitor->captureException($e);
 $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']);
 ```
 
-`captureException` and `captureMessage` return the event id string, or `null` if nothing was queued (for example when `dsn` is not configured). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
+`captureException` and `captureMessage` return the event id string, or `null` if nothing was queued (for example when `ingestKey` is not configured). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
 
 Queued events are flushed automatically on PHP shutdown. Call `$cronitor->flush(2.0)` to flush earlier, for example at the end of a long-lived worker iteration or serverless invocation.
 
 ### Exceptions inside `$cronitor->job`
 
-When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when a valid DSN is configured, and the original throwable is rethrown.
+When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown.
 
 Auto-capture defaults to `true`. Disable it globally or per job:
 
@@ -128,12 +129,12 @@ Use `$cronitor->errorApps` / `$cronitor->errorApp($key)` and `$cronitor->errorGr
 ```php
 // Create and manage Error Apps
 $app = $cronitor->errorApps->create(['name' => 'Billing API']);
-echo $app->key . ' ' . $app->dsn;
+echo $app->key . ' ' . $app->ingestKey . ' ' . $app->ingestUrl;
 
 $apps = $cronitor->errorApps->list(['page' => 1, 'pageSize' => 50, 'autoPaginate' => true]);
 $app = $cronitor->errorApp($app->key);
 $app->update(['name' => 'Payments API']);
-$app->rotateKey(); // refreshes $app->dsn; old DSN stops working immediately
+$app->rotateKey(); // refreshes $app->ingestKey; the old key stops working immediately
 $app->delete();
 
 // Query and triage Error Groups
@@ -284,13 +285,13 @@ $monitor->delete() # destroy the monitor
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
-For Error Tracking, set `dsn` (`CRONITOR_DSN`) and optionally `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
+For Error Tracking, set `ingestKey` and optionally `ingestUrl`, `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
 
 ```php
 $cronitor = new Cronitor\Client('apiKey123', [
     'apiVersion' => '2020-10-01',
     'environment' => 'staging',
-    'dsn' => 'https://<ingest_key>@cronitor.link/1',
+    'ingestKey' => '<ingest_key>',
     'release' => '2.4.1',
     'captureExceptions' => true,
 ]);

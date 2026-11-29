@@ -55,13 +55,51 @@ class Ingest
             }
         }
 
-        $url = "{$scheme}://{$netloc}{$prefix}/api/{$projectId}/envelope/";
+        $url = "{$scheme}://{$netloc}{$prefix}/e";
         $publicDsn = "{$scheme}://{$user}@{$netloc}{$prefix}/{$projectId}";
 
         return [
             'ingestKey' => $user,
             'url' => $url,
             'publicDsn' => $publicDsn,
+        ];
+    }
+
+    public static function credentialsFromKey($key, $ingestUrl = null)
+    {
+        if (!is_string($key)) {
+            return null;
+        }
+        $ingestKey = trim($key);
+        if ($ingestKey === '') {
+            return null;
+        }
+        $raw = is_string($ingestUrl) ? trim($ingestUrl) : '';
+        if ($raw === '') {
+            $raw = 'https://cronitor.link';
+        }
+        if (strpos($raw, '://') === false) {
+            $raw = 'https://' . $raw;
+        }
+        $parsed = parse_url($raw);
+        if ($parsed === false) {
+            return null;
+        }
+        $scheme = isset($parsed['scheme']) ? strtolower($parsed['scheme']) : '';
+        $host = isset($parsed['host']) ? $parsed['host'] : '';
+        if (($scheme !== 'http' && $scheme !== 'https') || $host === '') {
+            return null;
+        }
+        if (strpos($host, ':') !== false && $host[0] !== '[') {
+            $host = '[' . $host . ']';
+        }
+        $netloc = isset($parsed['port']) ? $host . ':' . $parsed['port'] : $host;
+        $path = isset($parsed['path']) ? trim($parsed['path'], '/') : '';
+        $prefix = $path !== '' ? '/' . $path : '';
+        return [
+            'ingestKey' => $ingestKey,
+            'url' => "{$scheme}://{$netloc}{$prefix}/e",
+            'publicDsn' => "{$scheme}://{$ingestKey}@{$netloc}{$prefix}/1",
         ];
     }
 

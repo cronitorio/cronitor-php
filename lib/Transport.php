@@ -102,11 +102,14 @@ class Transport
 
     private function resolveDsn($dsn)
     {
+        if (is_array($dsn) && isset($dsn['url'], $dsn['ingestKey'])) {
+            return $dsn;
+        }
         if ($dsn === null || $dsn === '') {
             if (!$this->reportedMissingDsn) {
                 $this->reportedMissingDsn = true;
                 \error_log(
-                    'No DSN detected. Set dsn or CRONITOR_DSN to capture exceptions and messages.',
+                    'No ingestKey detected. Set ingestKey to capture exceptions and messages.',
                     0
                 );
             }

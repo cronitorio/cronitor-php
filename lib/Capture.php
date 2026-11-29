@@ -41,7 +41,7 @@ class Capture
                 'values' => self::exceptionValues($throwable, $mechanism, $handled),
             ];
 
-            return $client->getTransport()->submitEvent($event, $client->dsn) ? $event['event_id'] : null;
+            return $client->getTransport()->submitEvent($event, $client->envelopeCredentials()) ? $event['event_id'] : null;
         } catch (\Throwable $e) {
             \error_log('Cronitor could not capture an exception: ' . $e->getMessage(), 0);
             return null;
@@ -60,7 +60,7 @@ class Capture
                 'formatted' => self::truncate(self::safeStr($message), self::MAX_MESSAGE_LENGTH),
             ];
 
-            return $client->getTransport()->submitEvent($event, $client->dsn) ? $event['event_id'] : null;
+            return $client->getTransport()->submitEvent($event, $client->envelopeCredentials()) ? $event['event_id'] : null;
         } catch (\Throwable $e) {
             \error_log('Cronitor could not capture a message: ' . $e->getMessage(), 0);
             return null;

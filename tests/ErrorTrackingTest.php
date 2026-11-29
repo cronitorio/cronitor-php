@@ -67,7 +67,7 @@ final class ErrorTrackingTest extends TestBase
         $std = Ingest::parseDsn('https://ing_abc123@cronitor.link/1');
         $this->assertSame([
             'ingestKey' => 'ing_abc123',
-            'url' => 'https://cronitor.link/api/1/envelope/',
+            'url' => 'https://cronitor.link/e',
             'publicDsn' => 'https://ing_abc123@cronitor.link/1',
         ], $std);
 
@@ -77,14 +77,14 @@ final class ErrorTrackingTest extends TestBase
         $custom = Ingest::parseDsn('http://dev_key@localhost:9100/1');
         $this->assertSame([
             'ingestKey' => 'dev_key',
-            'url' => 'http://localhost:9100/api/1/envelope/',
+            'url' => 'http://localhost:9100/e',
             'publicDsn' => 'http://dev_key@localhost:9100/1',
         ], $custom);
 
         $withSecret = Ingest::parseDsn('https://pub_key:secret_part@cronitor.link/42');
         $this->assertSame([
             'ingestKey' => 'pub_key',
-            'url' => 'https://cronitor.link/api/42/envelope/',
+            'url' => 'https://cronitor.link/e',
             'publicDsn' => 'https://pub_key@cronitor.link/42',
         ], $withSecret);
 
@@ -113,7 +113,7 @@ final class ErrorTrackingTest extends TestBase
         $this->assertCount(1, $recorded);
 
         $req = $recorded[0];
-        $this->assertSame('https://cronitor.link/api/1/envelope/', $req['url']);
+        $this->assertSame('https://cronitor.link/e', $req['url']);
         $this->assertSame('application/x-sentry-envelope', $req['headers']['Content-Type']);
         $this->assertSame('gzip', $req['headers']['Content-Encoding']);
         $this->assertSame('cronitor-php', $req['headers']['User-Agent']);
@@ -345,12 +345,14 @@ final class ErrorTrackingTest extends TestBase
         $appPayload = [
             'key' => 'app_0123456789abcdef',
             'name' => 'billing-api',
-            'dsn' => 'https://ing_old@cronitor.link/1',
+            'ingest_key' => 'ing_old',
+            'ingest_url' => 'https://cronitor.link',
         ];
         $rotatedPayload = [
             'key' => 'app_0123456789abcdef',
             'name' => 'payments-api',
-            'dsn' => 'https://ing_new@cronitor.link/1',
+            'ingest_key' => 'ing_new',
+            'ingest_url' => 'https://cronitor.link',
         ];
 
         $listCall = 0;
@@ -369,7 +371,7 @@ final class ErrorTrackingTest extends TestBase
                 }
                 return ['code' => 200, 'content' => json_encode($appPayload)];
             },
-            'patch' => ['code' => 200, 'content' => json_encode(['key' => 'app_0123456789abcdef', 'name' => 'payments-api', 'dsn' => 'https://ing_old@cronitor.link/1'])],
+            'patch' => ['code' => 200, 'content' => json_encode(['key' => 'app_0123456789abcdef', 'name' => 'payments-api', 'ingest_key' => 'ing_old', 'ingest_url' => 'https://cronitor.link'])],
             'delete' => ['code' => 204, 'content' => ''],
         ]);
 
@@ -377,7 +379,7 @@ final class ErrorTrackingTest extends TestBase
         $created = $client->errorApps->create(['name' => 'billing-api']);
         $this->assertInstanceOf(ErrorApp::class, $created);
         $this->assertSame('app_0123456789abcdef', $created->key);
-        $this->assertSame('https://ing_old@cronitor.link/1', $created->dsn);
+        $this->assertSame('ing_old', $created->ingestKey);
 
         $listed = $client->errorApps->list(['page' => 1, 'pageSize' => 1, 'autoPaginate' => true]);
         $this->assertCount(1, $listed);
@@ -390,7 +392,7 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame('payments-api', $fetched->getData()['name']);
 
         $fetched->rotateKey();
-        $this->assertSame('https://ing_new@cronitor.link/1', $fetched->dsn);
+        $this->assertSame('ing_new', $fetched->ingestKey);
 
         $this->assertTrue($fetched->delete());
     }
@@ -758,7 +760,7 @@ PHP;
             $this->assertIsString($eventId);
             $this->assertTrue($client->flush());
             $this->assertCount(1, $recorded);
-            $this->assertSame('https://cronitor.link/api/1/envelope/', $recorded[0]['url']);
+            $this->assertSame('https://cronitor.link/e', $recorded[0]['url']);
 
             $decoded = $this->decodeEnvelope($recorded[0]['body']);
             $this->assertSame('https://ing_abc123@cronitor.link/1', $decoded['envelopeHeader']['dsn']);

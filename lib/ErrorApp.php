@@ -10,7 +10,8 @@ class ErrorApp
     public $apiVersion;
     public $key;
     public $data;
-    public $dsn;
+    public $ingestKey;
+    public $ingestUrl;
 
     private $httpClient;
 
@@ -88,10 +89,20 @@ class ErrorApp
     public function setData($data)
     {
         $this->data = $data;
-        if (is_array($data) && array_key_exists('dsn', $data)) {
-            $this->dsn = $data['dsn'];
-        } elseif (is_object($data) && isset($data->dsn)) {
-            $this->dsn = $data->dsn;
+        if (is_array($data)) {
+            if (array_key_exists('ingest_key', $data)) {
+                $this->ingestKey = $data['ingest_key'];
+            }
+            if (array_key_exists('ingest_url', $data)) {
+                $this->ingestUrl = $data['ingest_url'];
+            }
+        } elseif (is_object($data)) {
+            if (isset($data->ingest_key)) {
+                $this->ingestKey = $data->ingest_key;
+            }
+            if (isset($data->ingest_url)) {
+                $this->ingestUrl = $data->ingest_url;
+            }
         }
         return true;
     }
