@@ -473,7 +473,7 @@ final class ErrorTrackingTest extends TestBase
         $client->errorGroup('missing-group')->getData();
     }
 
-    public function testErrorsMonitorTypeInYamlAndPut()
+    public function testErrorMonitorTypeInYamlAndPut()
     {
         $client = new Client('api_key', '2020-10-01');
         $parsed = $client->readConfig('tests/data/errors-config.yml', true);
@@ -481,11 +481,10 @@ final class ErrorTrackingTest extends TestBase
         $this->assertArrayHasKey('errors', $parsed);
         $this->assertCount(2, $parsed['monitors']);
         $errorMonitor = $parsed['monitors'][1];
-        $this->assertSame('billing-error-spikes', $errorMonitor['key']);
-        $this->assertSame('errors', $errorMonitor['type']);
-        $this->assertSame('spike', $errorMonitor['trigger']);
-        $this->assertSame('5m', $errorMonitor['window']);
-        $this->assertSame(25, $errorMonitor['threshold']);
+        $this->assertSame('billing-errors', $errorMonitor['key']);
+        $this->assertSame('error', $errorMonitor['type']);
+        $this->assertSame(['apps' => ['app_0123456789abcdef']], $errorMonitor['error']);
+        $this->assertSame(['error.new = 0', 'error.group_count < 25 over 5 minutes'], $errorMonitor['assertions']);
 
         $capturedBody = null;
         test::double('Cronitor\HttpClient', [
@@ -493,19 +492,19 @@ final class ErrorTrackingTest extends TestBase
                 $capturedBody = $body;
                 return [
                     'code' => 200,
-                    'content' => json_encode(['monitors' => [['key' => 'new-billing-errors', 'type' => 'errors']]]),
+                    'content' => json_encode(['monitors' => [['key' => 'new-billing-errors', 'type' => 'error']]]),
                 ];
             },
         ]);
 
         $monitor = $client->monitors->put([
-            'type' => 'errors',
+            'type' => 'error',
             'key' => 'new-billing-errors',
-            'trigger' => 'new',
-            'apps' => ['app_0123456789abcdef'],
+            'error' => ['apps' => ['app_0123456789abcdef']],
+            'assertions' => ['error.new = 0'],
         ]);
         $this->assertInstanceOf(Monitor::class, $monitor);
-        $this->assertSame('errors', $capturedBody['monitors'][0]['type']);
+        $this->assertSame('error', $capturedBody['monitors'][0]['type']);
     }
 
     public function testBodylessPostSendsContentLengthZero()

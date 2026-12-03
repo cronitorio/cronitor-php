@@ -6,7 +6,7 @@ use Throwable;
 
 class Client
 {
-    const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'errors'];
+    const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
     public $config;
@@ -267,9 +267,6 @@ class Client
 
     private static function pluralizeType($type)
     {
-        if ($type === 'errors') {
-            return 'errors';
-        }
         return $type . 's';
     }
 
