@@ -57,8 +57,15 @@ $monitor->ping(); # a basic heartbeat event
 $monitor->ping(['state' => 'run']); # a job/process has started
 
 # a job/process has completed (include metrics for Cronitor to record)
-$monitor->ping(['state' => 'complete', 'metrics' => ['count' => 1000, 'error_count' => 17]]);
+$monitor->ping(['state' => 'complete', 'metrics' => [
+  'count' => 1000,
+  'error_count' => 17,
+  'queue_depth' => 42,
+  'quality_score' => 0.97
+]]);
 ```
+
+`metrics` accepts any metric name and value.
 
 ## Configuring Monitors
 
