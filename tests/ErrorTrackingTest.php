@@ -323,6 +323,28 @@ final class ErrorTrackingTest extends TestBase
         $this->assertCount(3, $recorded);
     }
 
+    public function testJobFrameOfTheSdkIsLeftOutOfTheStackTrace()
+    {
+        test::double('Cronitor\HttpClient', ['get' => ['code' => 200, 'content' => '']]);
+        list($client, $recorded) = $this->makeRecorderClient();
+
+        try {
+            $client->job('billing-job', function () {
+                throw new \RuntimeException('charge failed');
+            });
+        } catch (\RuntimeException $e) {
+        }
+
+        $frames = $this->decodeEnvelope($recorded[0]['body'])['payload']['exception']['values'][0]['stacktrace']['frames'];
+        $functions = array_column($frames, 'function');
+        $this->assertNotContains('Cronitor\Client->job', $functions);
+        $this->assertSame('Cronitor\Tests\{closure}', end($functions));
+        $this->assertContains('Cronitor\Tests\ErrorTrackingTest->testJobFrameOfTheSdkIsLeftOutOfTheStackTrace', $functions);
+        foreach ($frames as $frame) {
+            $this->assertStringEndsNotWith('lib/Client.php', $frame['abs_path']);
+        }
+    }
+
     public function testJobStillCapturesAndRethrowsWhenFailPingThrows()
     {
         test::double('Cronitor\Monitor', [

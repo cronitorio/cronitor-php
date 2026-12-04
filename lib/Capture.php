@@ -227,6 +227,10 @@ class Capture
         for ($i = 0; $i < $count; $i++) {
             $entry = $trace[$i];
             $nextFunction = isset($trace[$i + 1]) ? self::formatFunction($trace[$i + 1]) : '<main>';
+            // The line inside Client::job() that calls the job's callback is not part of the application.
+            if ($nextFunction === Client::class . '->job' && isset($entry['file']) && $entry['file'] === self::clientFile()) {
+                continue;
+            }
             $rawFrames[] = [
                 'file' => isset($entry['file']) ? $entry['file'] : null,
                 'line' => isset($entry['line']) ? (int) $entry['line'] : null,
@@ -249,6 +253,11 @@ class Capture
             $frames[] = self::buildFrame($raw['file'], $raw['line'], $raw['function']);
         }
         return $frames;
+    }
+
+    private static function clientFile()
+    {
+        return (new \ReflectionClass(Client::class))->getFileName();
     }
 
     private static function buildFrame($file, $lineno, $function)
