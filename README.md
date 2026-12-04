@@ -10,8 +10,10 @@ In this guide:
 - [Installation](#Installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
+- [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading](#upgrading)
 
 ## Installation
 
@@ -67,6 +69,99 @@ $monitor->ping(['state' => 'complete', 'metrics' => [
 
 `metrics` accepts any metric name and value.
 
+## Error Tracking
+
+Cronitor captures exceptions and messages natively using your Error App ingest key and sends them as gzipped envelopes to `/e`. Failures are logged and never thrown into application code.
+
+Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`; it is the host for both error events (posted to `/e`) and telemetry pings. An API key is not required for capture.
+
+```php
+$cronitor = new Cronitor\Client(null, [
+    'environment' => 'production',                         // or CRONITOR_ENVIRONMENT
+    'ingestKey' => '<ingest_key>',                         // or CRONITOR_INGEST_KEY
+    // 'ingestUrl' => 'https://cronitor.link', // optional, or CRONITOR_INGEST_URL
+    'release' => '2.4.1',                                  // or CRONITOR_RELEASE
+]);
+```
+
+### Capturing Exceptions and Messages
+
+```php
+try {
+    importOrders();
+} catch (\Throwable $e) {
+    $cronitor->captureException($e, [
+        'monitor' => 'import-orders',
+        'level' => 'error',
+        'tags' => ['region' => 'us-east-1'],
+        'extra' => ['batch' => 42],
+        'fingerprint' => ['import-orders', 'timeout'],
+    ]);
+}
+
+$cronitor->captureMessage('Disk 90% full', [
+    'level' => 'warning',
+    'tags' => ['host' => 'worker-1'],
+    'extra' => ['mount' => '/var'],
+    'fingerprint' => 'disk-space-warning',
+]);
+
+// Bound to a monitor and its environment
+$monitor = $cronitor->monitor('import-orders');
+$monitor->captureException($e);
+$monitor->captureMessage('Import finished with warnings', ['level' => 'warning']);
+```
+
+`captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent or not accepted (for example when `ingestKey` is not configured or the ingest host cannot be reached). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
+
+Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB loses its source context, then `extra`, then all but the last 20 frames of each exception.
+
+Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by default). Redirects are not followed. After a failed send (connection error, timeout, redirect or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. The first failed send is logged with `error_log`; later failures are silent until a send succeeds. A rejected ingest key (HTTP 401 or 403) is reported once. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
+
+### Exceptions inside `$cronitor->job`
+
+When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time.
+
+Auto-capture defaults to `true`. Disable it globally or per job:
+
+```php
+$cronitor->captureExceptions = false;
+
+$cronitor->job('import-orders', function () {
+    importOrders();
+}, ['captureExceptions' => false]);
+```
+
+### Managing Error Apps and Error Groups
+
+Use `$cronitor->errorApps` / `$cronitor->errorApp($key)` and `$cronitor->errorGroups` / `$cronitor->errorGroup($key)` with your REST API key:
+
+```php
+// Create and manage Error Apps
+$app = $cronitor->errorApps->create(['name' => 'Billing API']);
+echo $app->key . ' ' . $app->ingestKey . ' ' . $app->ingestUrl;
+
+// pageSize is at most 200 (larger values are sent as 200); autoPaginate fetches every page
+$apps = $cronitor->errorApps->list(['page' => 1, 'pageSize' => 50, 'autoPaginate' => true]);
+$app = $cronitor->errorApp($app->key);
+$app->update(['name' => 'Payments API']);
+$app->rotateKey(); // refreshes $app->ingestKey; the old key stops working immediately
+$app->delete();
+
+// Query and triage Error Groups
+$groups = $cronitor->errorGroups->list([
+    'app' => 'app_0123456789abcdef',
+    'status' => 'open',
+    'env' => 'production',
+]);
+$group = $cronitor->errorGroup('err_0123456789abcdef');
+$data = $group->getData();
+$group->update(['status' => 'resolved', 'env' => 'production']);
+
+$events = $group->events(['env' => 'production', 'limit' => 25]);
+$event = $group->event($events['data'][0]['event_id']);
+```
+
 ## Configuring Monitors
 
 ### Yaml Configuration File
@@ -89,7 +184,7 @@ $cronitor->validateConfig();
 $cronitor->generateConfig();
 ```
 
-The `cronitor.yaml` file includes three top level keys `jobs`, `checks`, `heartbeats`. You can configure monitors under each key by declaring a monitor `key` and defining [Monitor attributes](https://cronitor.io/docs/monitor-api#attributes)
+The `cronitor.yaml` file includes four top level keys `jobs`, `checks`, `heartbeats`, and `errors`. You can configure monitors under each key by declaring a monitor `key` and defining [Monitor attributes](https://cronitor.io/docs/monitor-api#attributes). Monitors under `errors` have `type: 'error'`; their `error` object and `error.*` assertions are described in the [Errors API](https://cronitor.io/docs/errors-api#error-alerting-typeerror-monitors) documentation.
 
 ```yaml
 jobs:
@@ -130,6 +225,18 @@ heartbeats:
     notify:
       alerts: ["deploys-slack"]
       events: true # send alert when the event occurs
+
+errors:
+  billing-errors:
+    error: # which error events this monitor watches
+      apps:
+        - app_0123456789abcdef
+      level: [error, fatal]
+    assertions: # when it alerts
+      - error.new = 0
+      - error.group_count < 25 over 5 minutes
+    notify:
+      - devops-alert-pagerduty
 ```
 
 #### Async Uploads
@@ -162,6 +269,13 @@ $cronitor->monitors->put([
         'response.time < 1.5s',
         'response.json "open_orders" < 2000'
     ]
+  ],
+  [
+    'type' => 'error',
+    'key' => 'new-billing-errors',
+    'error' => ['apps' => ['app_0123456789abcdef']],
+    'assertions' => ['error.new = 0'],
+    'notify' => ['devops-alerts-slack']
   ]
 ])
 ```
@@ -183,12 +297,41 @@ $monitor->delete() # destroy the monitor
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
+`ingestUrl` (`CRONITOR_INGEST_URL`, default `https://cronitor.link`) is the host that telemetry pings and error events are sent to. Set it to `https://eu.cronitor.link` to use the EU host. A value without a scheme gets `https://`, and a path prefix is kept. It does not change the REST API host (`https://cronitor.io/api`).
+
+Two timeouts, in seconds, can be set. A value that is not a positive number is ignored and the default is used.
+
+- `timeout` (`CRONITOR_TIMEOUT`, default `10`): calls to the Cronitor REST API (monitors, error apps, error groups). Downloading the YAML config with `generateConfig()` waits at least 25 seconds.
+- `ingestTimeout` (`CRONITOR_INGEST_TIMEOUT`, default `5`): everything sent to the ingest host, that is telemetry pings and error events.
+
+For Error Tracking, set `ingestKey` (`CRONITOR_INGEST_KEY`) and optionally `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
+
 ```php
-$apiKey = 'apiKey123';
-$apiVersion = '2020-10-01';
-$environment = 'staging';
-$cronitor = new Cronitor\Client($apiKey, $apiVersion, $environment);
+$cronitor = new Cronitor\Client('apiKey123', [
+    'apiVersion' => '2020-10-01',
+    'environment' => 'staging',
+    'ingestKey' => '<ingest_key>',
+    'ingestUrl' => 'https://eu.cronitor.link',
+    'timeout' => 10,
+    'ingestTimeout' => 5,
+    'release' => '2.4.1',
+    'captureExceptions' => true,
+]);
 ```
+
+## Upgrading
+
+### 1.2.0
+
+Nothing has to change in code written for 1.1. These are the differences you may notice:
+
+- **`ext-zlib` is required.** Error events are sent gzipped.
+- **`$cronitor->job()` reports every `\Throwable`.** A callback that throws an `\Error` (`TypeError`, `DivisionByZeroError`, ...) now sends the `fail` ping; before, only an `\Exception` did. The original throwable is rethrown unchanged.
+- **Fail pings with spaces in the message arrive.** Ping values are URL-encoded. Before, a `fail` ping whose message had a space was rejected by curl and never sent.
+- **A ping can no longer break a job.** An error thrown while `job()` sends a ping is logged with `error_log` and the job carries on.
+- **REST API calls wait up to 10 seconds** (`timeout`, `CRONITOR_TIMEOUT`). `$monitor->pause()` used to wait 5 seconds. Pings still wait 5 seconds (`ingestTimeout`, `CRONITOR_INGEST_TIMEOUT`).
+- **New environment variables are read:** `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, `CRONITOR_RELEASE`, `CRONITOR_TIMEOUT` and `CRONITOR_INGEST_TIMEOUT`. `CRONITOR_INGEST_URL` moves telemetry pings as well as error events; EU accounts set it to `https://eu.cronitor.link`.
+- **With an ingest key set, a failing `job()` also sends an error event.** The event is sent inside the call, so a failing job can take up to `ingestTimeout` longer when the ingest host does not answer. Set `captureExceptions` to `false` to turn this off.
 
 ## Contributing
 

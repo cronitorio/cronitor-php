@@ -91,6 +91,29 @@ final class MonitorTest extends TestBase
         $this->assertTrue($result);
     }
 
+    public function testPingEncodesQueryValues()
+    {
+        $paths = new \ArrayObject();
+        test::double('Cronitor\HttpClient', [
+            'get' => function ($path) use ($paths) {
+                $paths->append($path);
+                return ['code' => 200, 'content' => ''];
+            },
+        ]);
+
+        $this->monitor->ping([
+            'state' => 'fail',
+            'message' => 'Division by zero: a&b=1 #50% "x"',
+            'metrics' => ['count' => 3],
+        ]);
+
+        $this->assertStringNotContainsString(' ', $paths[0]);
+        parse_str(ltrim($paths[0], '?'), $query);
+        $this->assertSame('fail', $query['state']);
+        $this->assertSame('Division by zero: a&b=1 #50% "x"', $query['message']);
+        $this->assertSame('count:3', $query['metric']);
+    }
+
     public function testPause()
     {
         $mockResponse = [

@@ -1,0 +1,14 @@
+jobs:
+  nightly-backup:
+    schedule: "0 0 * * *"
+
+errors:
+  billing-errors:
+    error:
+      apps:
+        - app_0123456789abcdef
+    assertions:
+      - error.new = 0
+      - error.group_count < 25 over 5 minutes
+    notify:
+      - devops-alert-pagerduty

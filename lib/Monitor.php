@@ -15,19 +15,21 @@ class Monitor
     public $env;
 
     private $monitorClient;
+    private $client;
 
-    public function __construct($key, $apiKey = null, $apiVersion = null, $env = null)
+    public function __construct($key, $apiKey = null, $apiVersion = null, $env = null, $client = null)
     {
         $this->apiKey = $apiKey;
         $this->apiVersion = $apiVersion;
         $this->key = $key;
         $this->env = $env;
+        $this->client = $client;
 
         $monitorApiUrl = self::BASE_MONITOR_API_URL . "/$key";
         $this->monitorClient = new HttpClient($monitorApiUrl, $this->apiKey, $this->apiVersion);
     }
 
-    public static function put($apiKey, $apiVersion, $params = [])
+    public static function put($apiKey, $apiVersion, $params = [], $timeout = null)
     {
         $rollback = isset($params['rollback']) ? $params['rollback'] : false;
         unset($params['rollback']);
@@ -37,7 +39,7 @@ class Monitor
         $response = $client->put('', [
             'monitors' => $monitors,
             'rollback' => $rollback,
-        ], ['timeout' => 10]);
+        ], ['timeout' => self::apiTimeout($timeout)]);
 
         $code = $response['code'];
         switch ($code) {
@@ -60,10 +62,13 @@ class Monitor
         }
     }
 
-    public static function getYaml($apiKey, $apiVersion)
+    public static function getYaml($apiKey, $apiVersion, $timeout = null)
     {
         $client = self::getMonitorHttpClient($apiKey, $apiVersion);
-        $params = ['timeout' => 25, 'headers' => ['Accept' => 'application/yaml']];
+        $params = [
+            'timeout' => max(25, self::apiTimeout($timeout)),
+            'headers' => ['Accept' => 'application/yaml'],
+        ];
         $response = $client->get('.yaml', $params);
         $content = $response['content'];
         if ($response['code'] == 200) {
@@ -73,10 +78,10 @@ class Monitor
         throw new \Exception("Unexpected error: $content");
     }
 
-    public static function delete($apiKey, $apiVersion, $key)
+    public static function delete($apiKey, $apiVersion, $key, $timeout = null)
     {
         $client = self::getMonitorHttpClient($apiKey, $apiVersion);
-        $response = $client->delete("/$key", ['timeout' => 10]);
+        $response = $client->delete("/$key", ['timeout' => self::apiTimeout($timeout)]);
 
         if ($response['code'] != 204) {
             \error_log("Error deleting monitor: $key", 0);
@@ -94,10 +99,15 @@ class Monitor
             return false;
         }
 
+        if (Ingest::baseUrl($this->ingestUrl()) === null) {
+            \error_log('Cronitor Telemetry Error: ingestUrl is not a valid URL', 0);
+            return false;
+        }
+
         try {
             $queryString = $this->buildPingQuery($params);
             $client = $this->getPingClient($retryCount);
-            $response = $client->get("?$queryString");
+            $response = $client->get("?$queryString", ['timeout' => $this->ingestTimeout()]);
             $responseCode = $response['code'];
 
             if ($responseCode !== 200) {
@@ -126,7 +136,7 @@ class Monitor
             $path .= "/$hours";
         }
 
-        $response = $this->monitorClient->get($path, ['timeout' => 5]);
+        $response = $this->monitorClient->get($path, ['timeout' => $this->clientTimeout()]);
         return $response['code'] >= 200 && $response['code'] <= 299;
     }
 
@@ -146,7 +156,7 @@ class Monitor
             return null;
         }
 
-        $response = $this->monitorClient->get('', ['timeout' => 10]);
+        $response = $this->monitorClient->get('', ['timeout' => $this->clientTimeout()]);
         $this->data = json_decode($response['content']);
         return $this->data;
     }
@@ -160,6 +170,32 @@ class Monitor
     public function ok()
     {
         return $this->ping(['state' => 'ok']);
+    }
+
+    public function captureException($throwable, $options = [])
+    {
+        if ($this->client === null) {
+            return null;
+        }
+        $bound = is_array($options) ? $options : [];
+        $bound['monitor'] = $this->key;
+        if (!array_key_exists('env', $bound) && $this->env !== null) {
+            $bound['env'] = $this->env;
+        }
+        return $this->client->captureException($throwable, $bound);
+    }
+
+    public function captureMessage($message, $options = [])
+    {
+        if ($this->client === null) {
+            return null;
+        }
+        $bound = is_array($options) ? $options : [];
+        $bound['monitor'] = $this->key;
+        if (!array_key_exists('env', $bound) && $this->env !== null) {
+            $bound['env'] = $this->env;
+        }
+        return $this->client->captureMessage($message, $bound);
     }
 
     private static function getMonitorHttpClient($apiKey, $apiVersion)
@@ -196,12 +232,43 @@ class Monitor
 
     private function getPingClient($retryCount)
     {
-        $url = $retryCount > (self::PING_RETRY_THRESHOLD / 2) ? $this->getFallbackPingApiUrl() : $this->getPingApiUrl();
+        // The fallback host stands in for the default host only: a configured ingest URL is never left.
+        $useFallback = $retryCount > (self::PING_RETRY_THRESHOLD / 2)
+            && Ingest::baseUrl($this->ingestUrl()) === Ingest::DEFAULT_INGEST_URL;
+        $url = $useFallback ? $this->getFallbackPingApiUrl() : $this->getPingApiUrl();
         return new HttpClient($url, $this->apiKey, $this->apiVersion);
     }
+
+    private static function apiTimeout($timeout)
+    {
+        return HttpClient::timeoutSeconds($timeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
+    }
+
+    private function clientTimeout()
+    {
+        return self::apiTimeout($this->client !== null ? $this->client->timeout : null);
+    }
+
+    private function ingestTimeout()
+    {
+        return HttpClient::timeoutSeconds(
+            $this->client !== null ? $this->client->ingestTimeout : null,
+            'CRONITOR_INGEST_TIMEOUT',
+            HttpClient::DEFAULT_INGEST_TIMEOUT
+        );
+    }
+
+    private function ingestUrl()
+    {
+        if ($this->client !== null) {
+            return $this->client->ingestUrl;
+        }
+        return getenv('CRONITOR_INGEST_URL') ?: null;
+    }
+
     private function getPingApiUrl()
     {
-        return self::BASE_PING_API_URL . "/$this->apiKey/$this->key";
+        return Ingest::baseUrl($this->ingestUrl()) . "/p/$this->apiKey/$this->key";
     }
 
     private function getFallbackPingApiUrl()
@@ -217,13 +284,13 @@ class Monitor
 
         $queryParams = array_map(function ($key) use ($cleanParams) {
             $value = $cleanParams[$key];
-            return "$key=$value";
+            return $key . '=' . rawurlencode((string) $value);
         }, array_keys($cleanParams));
 
         // format query string array params to non-array format, e.g. metric=foo:1
         if ($metrics) {
             $metricParams = array_map(function ($v) {
-                return "metric=$v";
+                return 'metric=' . rawurlencode((string) $v);
             }, $metrics);
 
             array_push($queryParams, ...$metricParams);

@@ -2,35 +2,159 @@
 
 namespace Cronitor;
 
-use Exception;
+use Throwable;
 
 class Client
 {
-    const MONITOR_TYPES = ['job', 'heartbeat', 'check'];
+    const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
+    const MAX_REMEMBERED_THROWABLES = 16;
     public $config;
     public $apiKey;
     public $apiVersion;
     public $monitors;
     public $environment;
+    public $ingestKey;
+    public $ingestUrl;
+    public $release;
+    public $timeout;
+    public $ingestTimeout;
+    public $captureExceptions = true;
+    public $errorApps;
+    public $errorGroups;
+
+    private $transport;
+    private $jobStack = [];
+    private $capturedThrowables = [];
 
     public function __construct($apiKey, $apiVersion = null, $environment = null)
     {
+        $optApiVersion = $apiVersion;
+        $optEnvironment = $environment;
+        $optIngestKey = null;
+        $optIngestUrl = null;
+        $optRelease = null;
+        $optTimeout = null;
+        $optIngestTimeout = null;
+        $optCaptureExceptions = true;
+
+        if (is_array($apiVersion)) {
+            $options = $apiVersion;
+            $optApiVersion = isset($options['apiVersion']) ? $options['apiVersion'] : null;
+            $optEnvironment = isset($options['environment']) ? $options['environment'] : $environment;
+            $optIngestKey = array_key_exists('ingestKey', $options) ? $options['ingestKey'] : null;
+            $optIngestUrl = array_key_exists('ingestUrl', $options) ? $options['ingestUrl'] : null;
+            $optRelease = array_key_exists('release', $options) ? $options['release'] : null;
+            $optTimeout = array_key_exists('timeout', $options) ? $options['timeout'] : null;
+            $optIngestTimeout = array_key_exists('ingestTimeout', $options) ? $options['ingestTimeout'] : null;
+            $optCaptureExceptions = array_key_exists('captureExceptions', $options)
+                ? (bool) $options['captureExceptions']
+                : true;
+        }
+
         $this->apiKey = $apiKey ?: getenv('CRONITOR_API_KEY');
-        $this->apiVersion = $apiVersion ?: getenv('CRONITOR_API_VERSION');
-        $this->environment = $environment ?: getenv('CRONITOR_ENVIRONMENT') ?: null;
+        $this->apiVersion = $optApiVersion ?: getenv('CRONITOR_API_VERSION');
+        $this->environment = $optEnvironment ?: getenv('CRONITOR_ENVIRONMENT') ?: null;
+        $this->ingestKey = $optIngestKey !== null ? $optIngestKey : (getenv('CRONITOR_INGEST_KEY') ?: null);
+        $this->ingestUrl = $optIngestUrl !== null ? $optIngestUrl : (getenv('CRONITOR_INGEST_URL') ?: null);
+        $this->release = $optRelease !== null ? $optRelease : (getenv('CRONITOR_RELEASE') ?: null);
+        $this->timeout = HttpClient::timeoutSeconds($optTimeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
+        $this->ingestTimeout = HttpClient::timeoutSeconds(
+            $optIngestTimeout,
+            'CRONITOR_INGEST_TIMEOUT',
+            HttpClient::DEFAULT_INGEST_TIMEOUT
+        );
+        $this->captureExceptions = $optCaptureExceptions;
         $this->config = getenv('CRONITOR_CONFIG') ?: null;
         if ($this->config !== null) {
             $this->readConfig();
         }
 
-        $this->monitors = new Monitors($this->apiKey, $this->apiVersion);
+        $this->monitors = new Monitors($this->apiKey, $this->apiVersion, $this->timeout);
+        $this->errorApps = new ErrorApps($this->apiKey, $this->apiVersion, $this->timeout);
+        $this->errorGroups = new ErrorGroups($this->apiKey, $this->apiVersion, $this->timeout);
+        $this->transport = new Transport();
     }
 
     public function monitor($key)
     {
-        return new Monitor($key, $this->apiKey, $this->apiVersion, $this->environment);
+        return new Monitor($key, $this->apiKey, $this->apiVersion, $this->environment, $this);
+    }
+
+    public function errorApp($key)
+    {
+        return new ErrorApp($key, $this->apiKey, $this->apiVersion, $this->timeout);
+    }
+
+    public function errorGroup($key)
+    {
+        return new ErrorGroup($key, $this->apiKey, $this->apiVersion, $this->timeout);
+    }
+
+    public function envelopeCredentials()
+    {
+        return Ingest::credentialsFromKey($this->ingestKey, $this->ingestUrl);
+    }
+
+    public function captureException($throwable, $options = [])
+    {
+        return Capture::captureException($this, $throwable, is_array($options) ? $options : []);
+    }
+
+    public function captureMessage($message, $options = [])
+    {
+        return Capture::captureMessage($this, $message, is_array($options) ? $options : []);
+    }
+
+    /**
+     * Records that a throwable was captured, so job() does not send it a second time.
+     * Only the most recent throwables are kept; weak references are used where PHP has them.
+     */
+    public function rememberCaptured($throwable)
+    {
+        $this->capturedThrowables[] = class_exists('WeakReference', false)
+            ? \WeakReference::create($throwable)
+            : $throwable;
+        if (count($this->capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
+            array_shift($this->capturedThrowables);
+        }
+    }
+
+    public function wasCaptured($throwable)
+    {
+        foreach ($this->capturedThrowables as $entry) {
+            $captured = $entry instanceof \WeakReference ? $entry->get() : $entry;
+            if ($captured === $throwable) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function flush($timeout = 2.0)
+    {
+        return $this->transport->flush($timeout);
+    }
+
+    public function getTransport()
+    {
+        return $this->transport;
+    }
+
+    public function setTransport(Transport $transport)
+    {
+        $previous = $this->transport;
+        $this->transport = $transport;
+        return $previous;
+    }
+
+    public function currentJob()
+    {
+        if (empty($this->jobStack)) {
+            return null;
+        }
+        return $this->jobStack[count($this->jobStack) - 1];
     }
 
     public function readConfig($path = null, $output = false)
@@ -106,7 +230,7 @@ class Client
         $configPath = $this->config ?: self::DEFAULT_CONFIG_PATH;
         $file = fopen($configPath, 'w');
         try {
-            $config = Monitor::getYaml($this->apiKey, $this->apiVersion);
+            $config = Monitor::getYaml($this->apiKey, $this->apiVersion, $this->timeout);
             fwrite($file, $config);
         } finally {
             fclose($file);
@@ -115,27 +239,61 @@ class Client
     }
 
     /**
-     * @throws Exception
+     * @throws Throwable
      */
-    public function job($key, $callback)
+    public function job($key, $callback, $options = [])
     {
         $monitor = $this->monitor($key);
         $series = microtime(true);
-        $monitor->ping(['state' => 'run', 'series' => $series]);
+        $this->safePing($monitor, ['state' => 'run', 'series' => $series]);
+
+        $this->jobStack[] = [
+            'monitor' => $key,
+            'series' => $series,
+            'env' => $this->environment,
+        ];
 
         try {
             $callbackValue = $callback();
-            $monitor->ping(['state' => 'complete', 'series' => $series]);
-            return $callbackValue;
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $message = $e->getMessage();
             $truncatedMessage = substr($message, abs(min(0, 1600 - strlen($message))));
-            $monitor->ping([
+            $this->safePing($monitor, [
                 'state' => 'fail',
                 'message' => $truncatedMessage,
                 'series' => $series,
             ]);
+
+            $shouldCapture = is_array($options) && array_key_exists('captureExceptions', $options)
+                ? (bool) $options['captureExceptions']
+                : (bool) $this->captureExceptions;
+
+            if ($shouldCapture && !$this->wasCaptured($e) && $this->envelopeCredentials() !== null) {
+                $this->captureException($e, [
+                    'monitor' => $key,
+                    'series' => $series,
+                    'env' => $this->environment,
+                    'mechanism' => 'cronitor.job',
+                    'handled' => false,
+                ]);
+            }
+
             throw $e;
+        } finally {
+            array_pop($this->jobStack);
+        }
+
+        $this->safePing($monitor, ['state' => 'complete', 'series' => $series]);
+        return $callbackValue;
+    }
+
+    private function safePing(Monitor $monitor, array $params)
+    {
+        try {
+            return $monitor->ping($params);
+        } catch (Throwable $e) {
+            \error_log('Cronitor Telemetry Error: ' . $e->getMessage(), 0);
+            return false;
         }
     }
 
@@ -148,7 +306,7 @@ class Client
     {
         return array_merge(
             self::BASE_CONFIG_KEYS,
-            array_map('self::pluralizeType', self::MONITOR_TYPES)
+            array_map([self::class, 'pluralizeType'], self::MONITOR_TYPES)
         );
     }
 }
