@@ -775,6 +775,33 @@ PHP;
         });
     }
 
+    public function testPingsFollowTheIngestUrl()
+    {
+        $urls = new \ArrayObject();
+        test::double('Cronitor\HttpClient', [
+            'get' => function ($path) use ($urls) {
+                $urls->append($this->baseUrl . $path);
+                return ['code' => 200, 'content' => ''];
+            },
+        ]);
+
+        $this->withEnv(['CRONITOR_INGEST_URL' => null], function () {
+            (new Client('api_key'))->monitor('nightly')->ping(['state' => 'run']);
+            (new Client('api_key', ['ingestUrl' => 'eu.cronitor.link/prefix/']))->monitor('nightly')->ping();
+            $this->assertFalse((new Client('api_key', ['ingestUrl' => 'ftp://nope']))->monitor('nightly')->ping());
+        });
+        $this->withEnv(['CRONITOR_INGEST_URL' => 'https://eu.cronitor.link'], function () {
+            (new Client('api_key'))->monitor('nightly')->ping();
+            (new Monitor('nightly', 'api_key'))->ping();
+        });
+
+        $this->assertCount(4, $urls);
+        $this->assertStringStartsWith('https://cronitor.link/p/api_key/nightly?state=run', $urls[0]);
+        $this->assertStringStartsWith('https://eu.cronitor.link/prefix/p/api_key/nightly?', $urls[1]);
+        $this->assertStringStartsWith('https://eu.cronitor.link/p/api_key/nightly?', $urls[2]);
+        $this->assertStringStartsWith('https://eu.cronitor.link/p/api_key/nightly?', $urls[3]);
+    }
+
     public function testCaptureWithoutApiKey()
     {
         $this->withEnv(['CRONITOR_API_KEY' => null], function () {

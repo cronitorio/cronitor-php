@@ -72,7 +72,7 @@ $monitor->ping(['state' => 'complete', 'metrics' => [
 
 Cronitor captures exceptions and messages natively using your Error App ingest key and sends them as gzipped envelopes to `/e`. Failures are logged and never thrown into application code.
 
-Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`. Envelopes are posted to `/e`. An API key is not required for capture.
+Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`; it is the host for both error events (posted to `/e`) and telemetry pings. An API key is not required for capture.
 
 ```php
 $cronitor = new Cronitor\Client(null, [
@@ -293,13 +293,16 @@ $monitor->delete() # destroy the monitor
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
-For Error Tracking, set `ingestKey` (`CRONITOR_INGEST_KEY`) and optionally `ingestUrl` (`CRONITOR_INGEST_URL`), `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
+`ingestUrl` (`CRONITOR_INGEST_URL`, default `https://cronitor.link`) is the host that telemetry pings and error events are sent to. Set it to `https://eu.cronitor.link` to use the EU host. A value without a scheme gets `https://`, and a path prefix is kept. It does not change the REST API host (`https://cronitor.io/api`).
+
+For Error Tracking, set `ingestKey` (`CRONITOR_INGEST_KEY`) and optionally `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
 
 ```php
 $cronitor = new Cronitor\Client('apiKey123', [
     'apiVersion' => '2020-10-01',
     'environment' => 'staging',
     'ingestKey' => '<ingest_key>',
+    'ingestUrl' => 'https://eu.cronitor.link',
     'release' => '2.4.1',
     'captureExceptions' => true,
 ]);

@@ -96,6 +96,11 @@ class Monitor
             return false;
         }
 
+        if (Ingest::baseUrl($this->ingestUrl()) === null) {
+            \error_log('Cronitor Telemetry Error: ingestUrl is not a valid URL', 0);
+            return false;
+        }
+
         try {
             $queryString = $this->buildPingQuery($params);
             $client = $this->getPingClient($retryCount);
@@ -224,12 +229,24 @@ class Monitor
 
     private function getPingClient($retryCount)
     {
-        $url = $retryCount > (self::PING_RETRY_THRESHOLD / 2) ? $this->getFallbackPingApiUrl() : $this->getPingApiUrl();
+        // The fallback host stands in for the default host only: a configured ingest URL is never left.
+        $useFallback = $retryCount > (self::PING_RETRY_THRESHOLD / 2)
+            && Ingest::baseUrl($this->ingestUrl()) === Ingest::DEFAULT_INGEST_URL;
+        $url = $useFallback ? $this->getFallbackPingApiUrl() : $this->getPingApiUrl();
         return new HttpClient($url, $this->apiKey, $this->apiVersion);
     }
+
+    private function ingestUrl()
+    {
+        if ($this->client !== null) {
+            return $this->client->ingestUrl;
+        }
+        return getenv('CRONITOR_INGEST_URL') ?: null;
+    }
+
     private function getPingApiUrl()
     {
-        return self::BASE_PING_API_URL . "/$this->apiKey/$this->key";
+        return Ingest::baseUrl($this->ingestUrl()) . "/p/$this->apiKey/$this->key";
     }
 
     private function getFallbackPingApiUrl()

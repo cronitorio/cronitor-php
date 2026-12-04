@@ -7,6 +7,7 @@ class Ingest
     const SDK_NAME = 'cronitor-php';
     const SDK_VERSION = '1.2.0';
 
+    const DEFAULT_INGEST_URL = 'https://cronitor.link';
     const SEND_TIMEOUT = 5;
     const FAILURE_PAUSE = 30.0;
     const MAX_RETRY_AFTER = 60.0;
@@ -14,19 +15,15 @@ class Ingest
     const TRIMMED_FRAMES = 20;
     const EVENT_CONTENT_TYPE = 'application/json';
 
-    public static function credentialsFromKey($key, $ingestUrl = null)
+    /**
+     * The ingest host that pings and envelopes are sent to, as "scheme://host[:port][/prefix]",
+     * or null when the given URL cannot be used.
+     */
+    public static function baseUrl($ingestUrl = null)
     {
-        if (!is_string($key)) {
-            return null;
-        }
-        $ingestKey = trim($key);
-        // An ingest key is a bare token, never a URL or a DSN.
-        if ($ingestKey === '' || strpbrk($ingestKey, '/@') !== false) {
-            return null;
-        }
         $raw = is_string($ingestUrl) ? trim($ingestUrl) : '';
         if ($raw === '') {
-            $raw = 'https://cronitor.link';
+            $raw = self::DEFAULT_INGEST_URL;
         }
         if (strpos($raw, '://') === false) {
             $raw = 'https://' . $raw;
@@ -46,10 +43,28 @@ class Ingest
         $netloc = isset($parsed['port']) ? $host . ':' . $parsed['port'] : $host;
         $path = isset($parsed['path']) ? trim($parsed['path'], '/') : '';
         $prefix = $path !== '' ? '/' . $path : '';
+        return "{$scheme}://{$netloc}{$prefix}";
+    }
+
+    public static function credentialsFromKey($key, $ingestUrl = null)
+    {
+        if (!is_string($key)) {
+            return null;
+        }
+        $ingestKey = trim($key);
+        // An ingest key is a bare token, never a URL or a DSN.
+        if ($ingestKey === '' || strpbrk($ingestKey, '/@') !== false) {
+            return null;
+        }
+        $base = self::baseUrl($ingestUrl);
+        if ($base === null) {
+            return null;
+        }
+        $schemeEnd = strpos($base, '://') + 3;
         return [
             'ingestKey' => $ingestKey,
-            'url' => "{$scheme}://{$netloc}{$prefix}/e",
-            'publicDsn' => "{$scheme}://{$ingestKey}@{$netloc}{$prefix}/1",
+            'url' => $base . '/e',
+            'publicDsn' => substr($base, 0, $schemeEnd) . $ingestKey . '@' . substr($base, $schemeEnd) . '/1',
         ];
     }
 
