@@ -611,6 +611,25 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame('evt_123', $event['event_id']);
     }
 
+    public function testAutoPaginateReturnsEveryRowWhenPageSizeIsAboveTheApiMaximum()
+    {
+        test::double('Cronitor\HttpClient', [
+            'get' => function ($path) {
+                parse_str(ltrim($path, '?'), $query);
+                $size = min((int) $query['pageSize'], 200);
+                $rows = [];
+                for ($i = ($query['page'] - 1) * $size; $i < min($query['page'] * $size, 450); $i++) {
+                    $rows[] = ['key' => 'row_' . $i];
+                }
+                return ['code' => 200, 'content' => json_encode(['page_size' => $size, 'total_count' => 450, 'data' => $rows])];
+            },
+        ]);
+
+        $client = new Client('api_key');
+        $this->assertCount(450, $client->errorGroups->list(['pageSize' => 500, 'autoPaginate' => true]));
+        $this->assertCount(450, $client->errorApps->list(['pageSize' => 500, 'autoPaginate' => true]));
+    }
+
     public function testErrorGroupNotFoundThrowsTypedException()
     {
         test::double('Cronitor\HttpClient', [

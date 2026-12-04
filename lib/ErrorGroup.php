@@ -6,6 +6,9 @@ class ErrorGroup
 {
     const BASE_ERRORS_API_URL = 'https://cronitor.io/api/errors';
 
+    // The API returns at most this many rows per page, whatever page size is asked for.
+    const MAX_PAGE_SIZE = 200;
+
     public $apiKey;
     public $apiVersion;
     public $key;
@@ -39,6 +42,7 @@ class ErrorGroup
 
         $page = isset($params['page']) ? (int) $params['page'] : 1;
         $pageSize = isset($params['pageSize']) && (int) $params['pageSize'] > 0 ? (int) $params['pageSize'] : 50;
+        $pageSize = min($pageSize, self::MAX_PAGE_SIZE);
         $autoPaginate = !empty($params['autoPaginate']);
 
         $client = self::getHttpClient($apiKey, $apiVersion);

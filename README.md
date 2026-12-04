@@ -140,6 +140,7 @@ Use `$cronitor->errorApps` / `$cronitor->errorApp($key)` and `$cronitor->errorGr
 $app = $cronitor->errorApps->create(['name' => 'Billing API']);
 echo $app->key . ' ' . $app->ingestKey . ' ' . $app->ingestUrl;
 
+// pageSize is at most 200 (larger values are sent as 200); autoPaginate fetches every page
 $apps = $cronitor->errorApps->list(['page' => 1, 'pageSize' => 50, 'autoPaginate' => true]);
 $app = $cronitor->errorApp($app->key);
 $app->update(['name' => 'Payments API']);
