@@ -111,9 +111,9 @@ $monitor->captureException($e);
 $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']);
 ```
 
-`captureException` and `captureMessage` return the event id string, or `null` if nothing was queued (for example when `ingestKey` is not configured). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
+`captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent or not accepted (for example when `ingestKey` is not configured or the ingest host cannot be reached). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
 
-Queued events are flushed automatically on PHP shutdown. Call `$cronitor->flush(2.0)` to flush earlier, for example at the end of a long-lived worker iteration or serverless invocation.
+Each capture is one HTTP request that waits up to 5 seconds. After a failed send (connection error, timeout or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
 
 ### Exceptions inside `$cronitor->job`
 

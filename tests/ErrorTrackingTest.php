@@ -314,30 +314,73 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame('LogicException', $event['exception']['values'][0]['type']);
     }
 
-    public function testFlushTimeoutAndSwallowedTransportErrors()
+    public function testCaptureSendsInsideTheCallAndReturnsIdOnlyWhenAccepted()
+    {
+        list($client, $recorded) = $this->makeRecorderClient();
+        $eventId = $client->captureMessage('sent right away');
+        $this->assertCount(1, $recorded);
+        $this->assertSame($eventId, $this->decodeEnvelope($recorded[0]['body'])['payload']['event_id']);
+        $this->assertTrue($client->flush());
+        $this->assertCount(1, $recorded);
+
+        list($rejectedClient, $rejectedRecorded) = $this->makeRecorderClient('https://ing_abc123@cronitor.link/1', [], 400);
+        $this->assertNull($rejectedClient->captureMessage('not accepted'));
+        $this->assertNull($rejectedClient->captureException(new \RuntimeException('not accepted')));
+        $this->assertCount(2, $rejectedRecorded);
+    }
+
+    public function testFailedSendPausesSendingAndNeverThrows()
     {
         $attempts = 0;
-        $failingTransport = new Transport(function () use (&$attempts) {
+        $fail = true;
+        $transport = new Transport(function () use (&$attempts, &$fail) {
             $attempts += 1;
-            throw new \RuntimeException('network down');
+            if ($fail) {
+                throw new \RuntimeException('network down');
+            }
+            return ['code' => 200, 'headers' => [], 'error' => null];
         });
 
         $client = new Client('api_key', ['dsn' => 'https://ing_abc@cronitor.link/1']);
-        $client->setTransport($failingTransport);
+        $client->setTransport($transport);
 
-        $this->assertNotNull($client->captureMessage('will fail safely'));
-        $this->assertTrue($client->flush(2.0));
+        $this->assertNull($client->captureMessage('fails'));
         $this->assertSame(1, $attempts);
 
-        $slowTransport = new Transport(function () {
-            usleep(60000);
-            return ['code' => 200, 'headers' => [], 'error' => null];
-        });
-        $client->setTransport($slowTransport);
-        $client->captureMessage('msg 1');
-        $client->captureMessage('msg 2');
-        $this->assertFalse($client->flush(0.02));
-        $this->assertTrue($client->flush(2.0));
+        $fail = false;
+        $this->assertNull($client->captureMessage('skipped while paused'));
+        $this->assertNull($client->captureException(new \RuntimeException('skipped while paused')));
+        $this->assertSame(1, $attempts);
+
+        $pausedUntil = new \ReflectionProperty(Transport::class, 'pausedUntil');
+        $pausedUntil->setAccessible(true);
+        $this->assertEqualsWithDelta(microtime(true) + 30.0, $pausedUntil->getValue($transport), 1.0);
+
+        $pausedUntil->setValue($transport, microtime(true) - 1.0);
+        $this->assertIsString($client->captureMessage('sent after the pause'));
+        $this->assertSame(2, $attempts);
+    }
+
+    public function testServerErrorPausesAndRateLimitPausesForTheTimeTheServerGives()
+    {
+        list($client, $recorded) = $this->makeRecorderClient('https://ing_abc123@cronitor.link/1', [], 503);
+        $this->assertNull($client->captureMessage('server error'));
+        $this->assertNull($client->captureMessage('skipped'));
+        $this->assertCount(1, $recorded);
+
+        list($limited, $limitedRecorded) = $this->makeRecorderClient(
+            'https://ing_abc123@cronitor.link/1',
+            [],
+            429,
+            ['X-Sentry-Rate-Limits' => '7::key', 'Retry-After' => '600']
+        );
+        $this->assertNull($limited->captureMessage('rate limited'));
+        $this->assertNull($limited->captureMessage('skipped'));
+        $this->assertCount(1, $limitedRecorded);
+
+        $until = new \ReflectionProperty(Transport::class, 'rateLimitedUntil');
+        $until->setAccessible(true);
+        $this->assertEqualsWithDelta(microtime(true) + 7.0, $until->getValue($limited->getTransport()), 1.0);
     }
 
     public function testErrorAppRestResource()
@@ -596,28 +639,6 @@ PHP;
         $this->assertIsObject($secondObj->extra);
         $this->assertStringContainsString('"tags":{}', $secondRaw);
         $this->assertStringContainsString('"extra":{}', $secondRaw);
-    }
-
-    public function testFlushHonorsSubSecondTimeoutAgainstStalledSocket()
-    {
-        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
-        $this->assertNotFalse($server, $errstr);
-
-        try {
-            $addr = stream_socket_get_name($server, false);
-            $client = new Client('api_key', [
-                'dsn' => 'http://ing_stalled@' . $addr . '/1',
-            ]);
-
-            $this->assertNotNull($client->captureMessage('stalled endpoint'));
-            $start = microtime(true);
-            $client->flush(0.1);
-            $elapsed = microtime(true) - $start;
-
-            $this->assertLessThan(0.5, $elapsed);
-        } finally {
-            fclose($server);
-        }
     }
 
     public function testNonStringMechanismDoesNotWarnOrThrow()

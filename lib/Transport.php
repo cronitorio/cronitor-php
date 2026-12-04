@@ -7,97 +7,48 @@ class Transport
     public $dropped = 0;
 
     private $send;
-    private $maxQueueSize;
-    private $queue = [];
+    private $pausedUntil = 0.0;
     private $rateLimitedUntil = 0.0;
     private $reportedRateLimit = false;
     private $reportedMissingDsn = false;
     private $reportedInvalidDsn = false;
-    private $shutdownRegistered = false;
 
-    public function __construct($send = null, $maxQueueSize = Ingest::MAX_QUEUE_SIZE)
+    public function __construct($send = null)
     {
         $this->send = is_callable($send) ? $send : [$this, 'httpSend'];
-        $this->maxQueueSize = $maxQueueSize;
     }
 
-    public function submitEvent(array $event, $dsn = null)
+    /**
+     * Sends the event before returning. True only when the server accepted it (HTTP 2xx).
+     */
+    public function submitEvent(array $event, $dsn = null, $timeout = Ingest::SEND_TIMEOUT)
     {
-        $resolved = $this->resolveDsn($dsn);
-        if ($resolved === null) {
-            return false;
-        }
-
-        if (count($this->queue) >= $this->maxQueueSize) {
-            $this->dropped += 1;
-            if ($this->dropped === 1 || $this->dropped % 1000 === 0) {
-                \error_log(
-                    sprintf('Cronitor ingest queue is full, %d item(s) dropped so far.', $this->dropped),
-                    0
-                );
-            }
-            return false;
-        }
-
         try {
+            $resolved = $this->resolveDsn($dsn);
+            if ($resolved === null) {
+                return false;
+            }
+
+            if ($this->pausedUntil > microtime(true)) {
+                $this->dropped += 1;
+                return false;
+            }
+
             $payload = Ingest::eventBytes($event);
             $envelope = Ingest::eventEnvelope($payload, $event['event_id'], null, $resolved['publicDsn']);
-            $this->queue[] = [
-                'url' => $resolved['url'],
-                'ingestKey' => $resolved['ingestKey'],
-                'body' => $envelope,
-            ];
-            $this->registerShutdown();
-            return true;
+            return $this->deliver($resolved['url'], $resolved['ingestKey'], $envelope, $timeout);
         } catch (\Throwable $e) {
-            \error_log('Cronitor could not queue an event: ' . $e->getMessage(), 0);
+            \error_log('Cronitor could not send an event: ' . $e->getMessage(), 0);
             return false;
         }
     }
 
+    /**
+     * Events are sent inside the capture call, so there is never anything waiting to be flushed.
+     */
     public function flush($timeout = 2.0)
     {
-        try {
-            if (empty($this->queue)) {
-                return true;
-            }
-            $timeout = (float) $timeout;
-            $deadline = microtime(true) + max(0.0, $timeout);
-
-            while (!empty($this->queue)) {
-                $remaining = $deadline - microtime(true);
-                if ($timeout > 0.0 && $remaining <= 0.0) {
-                    return false;
-                }
-                $item = array_shift($this->queue);
-                $requestTimeout = $timeout > 0.0
-                    ? min((float) Ingest::SEND_TIMEOUT, $remaining)
-                    : (float) Ingest::SEND_TIMEOUT;
-                $this->deliver($item['url'], $item['ingestKey'], $item['body'], $requestTimeout);
-            }
-            return true;
-        } catch (\Throwable $e) {
-            \error_log('Cronitor flush failed: ' . $e->getMessage(), 0);
-            return false;
-        }
-    }
-
-    public function shutdownFlush()
-    {
-        $this->flush(2.0);
-    }
-
-    public function pendingCount()
-    {
-        return count($this->queue);
-    }
-
-    private function registerShutdown()
-    {
-        if (!$this->shutdownRegistered) {
-            $this->shutdownRegistered = true;
-            register_shutdown_function([$this, 'shutdownFlush']);
-        }
+        return true;
     }
 
     private function resolveDsn($dsn)
@@ -146,13 +97,13 @@ class Transport
                     0
                 );
             }
-            return;
+            return false;
         }
 
         $compressed = gzencode($body, 6);
         if ($compressed === false) {
             \error_log('Cronitor could not compress an envelope.', 0);
-            return;
+            return false;
         }
 
         try {
@@ -165,14 +116,18 @@ class Transport
             );
         } catch (\Throwable $e) {
             \error_log(sprintf('Cronitor could not send an envelope to %s: %s', $url, $e->getMessage()), 0);
-            return;
+            $this->pauseAfterFailure();
+            return false;
         }
 
-        if (!is_array($response) || !isset($response['code']) || !is_int($response['code'])) {
-            return;
+        $status = is_array($response) && isset($response['code']) && is_int($response['code'])
+            ? $response['code']
+            : 0;
+
+        if ($status >= 200 && $status < 300) {
+            return true;
         }
 
-        $status = $response['code'];
         if ($status === 429) {
             $delay = $this->retryAfter(isset($response['headers']) ? $response['headers'] : []);
             $this->rateLimitedUntil = microtime(true) + $delay;
@@ -187,6 +142,17 @@ class Transport
         } elseif ($status >= 400) {
             \error_log(sprintf('Cronitor rejected an envelope with HTTP %d.', $status), 0);
         }
+
+        // No response at all (status 0) and server errors are outages: the next capture would wait just as long.
+        if ($status === 0 || $status >= 500) {
+            $this->pauseAfterFailure();
+        }
+        return false;
+    }
+
+    private function pauseAfterFailure()
+    {
+        $this->pausedUntil = microtime(true) + Ingest::FAILURE_PAUSE;
     }
 
     private function retryAfter($headers)

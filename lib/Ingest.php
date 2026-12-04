@@ -7,8 +7,8 @@ class Ingest
     const SDK_NAME = 'cronitor-php';
     const SDK_VERSION = '1.2.0';
 
-    const MAX_QUEUE_SIZE = 1000;
     const SEND_TIMEOUT = 5;
+    const FAILURE_PAUSE = 30.0;
     const MAX_RETRY_AFTER = 60.0;
     const MAX_EVENT_BYTES = 921600; // 900 * 1024
     const TRIMMED_FRAMES = 20;
