@@ -853,6 +853,33 @@ PHP;
         $this->assertIsString($secondPayload->extra->raw);
     }
 
+    public function testHostileExtraValuesNeitherDropTheEventNorExhaustMemory()
+    {
+        list($client, $recorded) = $this->makeRecorderClient();
+
+        $throwing = new class implements \JsonSerializable {
+            #[\ReturnTypeWillChange]
+            public function jsonSerialize()
+            {
+                throw new \LogicException('cannot serialize');
+            }
+        };
+        $this->assertIsString($client->captureMessage('throwing', ['extra' => ['bad' => $throwing, 'keep' => 'me']]));
+        $this->assertSame('me', $this->decodeEnvelope($recorded[0]['body'])['payload']['extra']['keep']);
+
+        $wide = [];
+        for ($i = 0; $i < 12; $i++) {
+            $wide[$i] = &$wide;
+        }
+        $limit = ini_set('memory_limit', (string) (memory_get_usage() + 256 * 1024 * 1024));
+        try {
+            $this->assertIsString($client->captureMessage('cyclic', ['extra' => ['wide' => $wide], 'tags' => ['keep' => 'me']]));
+        } finally {
+            ini_set('memory_limit', $limit);
+        }
+        $this->assertSame('me', $this->decodeEnvelope($recorded[1]['body'])['payload']['tags']['keep']);
+    }
+
     private function withEnv(array $vars, callable $fn)
     {
         $saved = [];

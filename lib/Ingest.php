@@ -12,6 +12,7 @@ class Ingest
     const MAX_RETRY_AFTER = 60.0;
     const MAX_EVENT_BYTES = 921600; // 900 * 1024
     const TRIMMED_FRAMES = 20;
+    const MAX_SANITIZED_VALUES = 100000;
     const EVENT_CONTENT_TYPE = 'application/json';
 
     /**
@@ -115,12 +116,18 @@ class Ingest
     public static function jsonBytes($obj)
     {
         $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
-        $encoded = json_encode($obj, $flags);
+        try {
+            $encoded = json_encode($obj, $flags);
+        } catch (\Throwable $e) {
+            // a JsonSerializable value threw
+            $encoded = false;
+        }
         if ($encoded !== false) {
             return $encoded;
         }
 
-        $safe = self::jsonSafe($obj, 0);
+        $budget = self::MAX_SANITIZED_VALUES;
+        $safe = self::jsonSafe($obj, 0, $budget);
         $encoded = json_encode($safe, $flags | JSON_INVALID_UTF8_SUBSTITUTE);
         if ($encoded !== false) {
             return $encoded;
@@ -270,8 +277,16 @@ class Ingest
         return $cut;
     }
 
-    private static function jsonSafe($value, $depth)
+    /**
+     * A copy of $value that json_encode accepts. $budget is the number of values still allowed in
+     * the copy: an array that contains itself would otherwise be copied once per path through it.
+     */
+    private static function jsonSafe($value, $depth, &$budget)
     {
+        $budget -= 1;
+        if ($budget < 0) {
+            return '<truncated>';
+        }
         if (is_float($value)) {
             if (is_nan($value)) {
                 return 'NAN';
@@ -299,14 +314,14 @@ class Ingest
                 if (is_string($k) && isset($k[0]) && $k[0] === "\0") {
                     continue;
                 }
-                $out[$k] = self::jsonSafe($v, $depth + 1);
+                $out[$k] = self::jsonSafe($v, $depth + 1, $budget);
             }
             return (object) $out;
         }
         if (is_object($value)) {
             if ($value instanceof \JsonSerializable) {
                 try {
-                    return self::jsonSafe($value->jsonSerialize(), $depth + 1);
+                    return self::jsonSafe($value->jsonSerialize(), $depth + 1, $budget);
                 } catch (\Throwable $e) {
                     return '<' . get_class($value) . '>';
                 }
@@ -323,7 +338,7 @@ class Ingest
         if (is_array($value)) {
             $out = [];
             foreach ($value as $k => $v) {
-                $out[$k] = self::jsonSafe($v, $depth + 1);
+                $out[$k] = self::jsonSafe($v, $depth + 1, $budget);
             }
             return $out;
         }
