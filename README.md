@@ -321,9 +321,9 @@ $cronitor = new Cronitor\Client('apiKey123', [
 
 ## Upgrading
 
-### 1.2.0
+### 1.5.0
 
-Nothing has to change in code written for 1.1. These are the differences you may notice:
+Nothing has to change in code written for 1.4. These are the differences you may notice:
 
 - **`ext-zlib` is required.** Error events are sent gzipped.
 - **`$cronitor->job()` reports every `\Throwable`.** A callback that throws an `\Error` (`TypeError`, `DivisionByZeroError`, ...) now sends the `fail` ping; before, only an `\Exception` did. The original throwable is rethrown unchanged.
