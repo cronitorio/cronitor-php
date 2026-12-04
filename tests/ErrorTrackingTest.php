@@ -395,6 +395,56 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame(2, $attempts);
     }
 
+    private function logged(callable $fn)
+    {
+        $file = tempnam(sys_get_temp_dir(), 'cronitor-log');
+        $previous = ini_set('error_log', $file);
+        try {
+            $fn();
+            return (string) file_get_contents($file);
+        } finally {
+            ini_set('error_log', (string) $previous);
+            unlink($file);
+        }
+    }
+
+    public function testFailedSendIsLoggedOnceUntilASendSucceeds()
+    {
+        $responses = [503, 503, 400, 200, 400, 400];
+        $transport = new Transport(function () use (&$responses) {
+            return ['code' => array_shift($responses), 'headers' => []];
+        });
+        $client = new Client(null, ['ingestKey' => 'ing_abc123']);
+        $client->setTransport($transport);
+        $pausedUntil = new \ReflectionProperty(Transport::class, 'pausedUntil');
+        $pausedUntil->setAccessible(true);
+
+        $log = $this->logged(function () use ($client, $transport, $pausedUntil) {
+            for ($i = 0; $i < 6; $i++) {
+                $pausedUntil->setValue($transport, 0.0);
+                $client->captureMessage('event ' . $i);
+            }
+        });
+
+        $this->assertSame([], $responses);
+        $this->assertSame(1, substr_count($log, 'HTTP 503'));
+        $this->assertSame(1, substr_count($log, 'HTTP 400'));
+        $this->assertSame(2, substr_count($log, 'Cronitor'));
+    }
+
+    public function testRejectedIngestKeyIsReportedOnce()
+    {
+        list($client) = $this->makeRecorderClient('ing_abc123', [], 403);
+        $log = $this->logged(function () use ($client) {
+            $this->assertNull($client->captureMessage('first'));
+            $this->assertNull($client->captureMessage('second'));
+        });
+
+        $this->assertSame(1, substr_count($log, 'Cronitor'));
+        $this->assertStringContainsString('rejected the ingest key (HTTP 403)', $log);
+        $this->assertStringContainsString('ingestKey', $log);
+    }
+
     public function testServerErrorPausesAndRateLimitPausesForTheTimeTheServerGives()
     {
         list($client, $recorded) = $this->makeRecorderClient('ing_abc123', [], 503);

@@ -10,6 +10,8 @@ class Transport
     private $pausedUntil = 0.0;
     private $rateLimitedUntil = 0.0;
     private $reportedRateLimit = false;
+    private $reportedFailure = false;
+    private $reportedRejectedKey = false;
     private $reportedMissingKey = false;
     private $reportedInvalidKey = false;
 
@@ -112,7 +114,7 @@ class Transport
                 $timeout
             );
         } catch (\Throwable $e) {
-            \error_log(sprintf('Cronitor could not send an envelope to %s: %s', $url, $e->getMessage()), 0);
+            $this->reportFailure(sprintf('Cronitor could not send an envelope to %s: %s', $url, $e->getMessage()));
             $this->pauseAfterFailure();
             return false;
         }
@@ -122,6 +124,7 @@ class Transport
             : 0;
 
         if ($status >= 200 && $status < 300) {
+            $this->reportedFailure = false;
             return true;
         }
 
@@ -136,8 +139,18 @@ class Transport
                 ),
                 0
             );
+        } elseif ($status === 401 || $status === 403) {
+            if (!$this->reportedRejectedKey) {
+                $this->reportedRejectedKey = true;
+                \error_log(sprintf('Cronitor rejected the ingest key (HTTP %d). Check ingestKey.', $status), 0);
+            }
         } elseif ($status >= 400) {
-            \error_log(sprintf('Cronitor rejected an envelope with HTTP %d.', $status), 0);
+            $this->reportFailure(sprintf('Cronitor rejected an envelope with HTTP %d', $status));
+        } elseif ($status === 0) {
+            $error = is_array($response) && isset($response['error']) && is_string($response['error'])
+                ? $response['error']
+                : 'no response';
+            $this->reportFailure(sprintf('Cronitor could not send an envelope to %s: %s', $url, $error));
         }
 
         // No response at all (status 0) and server errors are outages: the next capture would wait just as long.
@@ -145,6 +158,17 @@ class Transport
             $this->pauseAfterFailure();
         }
         return false;
+    }
+
+    /**
+     * Logs the first failed send. Later failures stay silent until a send succeeds.
+     */
+    private function reportFailure($message)
+    {
+        if (!$this->reportedFailure) {
+            $this->reportedFailure = true;
+            \error_log($message . ' (later failures are not logged until a send succeeds)', 0);
+        }
     }
 
     private function pauseAfterFailure()
@@ -218,7 +242,6 @@ class Transport
         $error = null;
         if ($content === false) {
             $error = curl_error($ch);
-            \error_log(sprintf('Cronitor could not send an envelope to %s: %s', $url, $error), 0);
         }
         curl_close($ch);
 
