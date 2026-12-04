@@ -195,7 +195,7 @@ class Capture
         $values = [];
         foreach ($chain as $link) {
             $values[] = [
-                'type' => self::truncate(get_class($link), self::MAX_TYPE_LENGTH),
+                'type' => self::truncate(self::typeName($link), self::MAX_TYPE_LENGTH),
                 'value' => self::truncate(self::safeStr($link->getMessage()), self::MAX_VALUE_LENGTH),
                 'mechanism' => [
                     'type' => $mechanism,
@@ -208,6 +208,14 @@ class Capture
         }
 
         return $values;
+    }
+
+    private static function typeName(\Throwable $throwable)
+    {
+        // An anonymous class is named "Parent@anonymous\0/path/to/file.php:12$0".
+        $name = get_class($throwable);
+        $nul = strpos($name, "\0");
+        return $nul === false ? $name : substr($name, 0, $nul);
     }
 
     private static function extractFrames(\Throwable $throwable)

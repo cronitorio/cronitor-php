@@ -815,6 +815,16 @@ PHP;
         $this->assertSame(255, strlen($message['environment']));
     }
 
+    public function testAnonymousExceptionClassHasAReadableType()
+    {
+        list($client, $recorded) = $this->makeRecorderClient();
+        $client->captureException(new class ('anonymous failure') extends \RuntimeException {
+        });
+
+        $type = $this->decodeEnvelope($recorded[0]['body'])['payload']['exception']['values'][0]['type'];
+        $this->assertSame('RuntimeException@anonymous', $type);
+    }
+
     public function testNonStringMechanismDoesNotWarnOrThrow()
     {
         list($client, $recorded) = $this->makeRecorderClient();
