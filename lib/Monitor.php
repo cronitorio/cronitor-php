@@ -284,13 +284,13 @@ class Monitor
 
         $queryParams = array_map(function ($key) use ($cleanParams) {
             $value = $cleanParams[$key];
-            return "$key=$value";
+            return $key . '=' . rawurlencode((string) $value);
         }, array_keys($cleanParams));
 
         // format query string array params to non-array format, e.g. metric=foo:1
         if ($metrics) {
             $metricParams = array_map(function ($v) {
-                return "metric=$v";
+                return 'metric=' . rawurlencode((string) $v);
             }, $metrics);
 
             array_push($queryParams, ...$metricParams);
