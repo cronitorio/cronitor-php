@@ -77,7 +77,7 @@ Configure `ingestKey` using the ingest key from an Error App created in the Cron
 ```php
 $cronitor = new Cronitor\Client(null, [
     'environment' => 'production',                         // or CRONITOR_ENVIRONMENT
-    'ingestKey' => '<ingest_key>',
+    'ingestKey' => '<ingest_key>',                         // or CRONITOR_INGEST_KEY
     // 'ingestUrl' => 'https://cronitor.link', // optional, or CRONITOR_INGEST_URL
     'release' => '2.4.1',                                  // or CRONITOR_RELEASE
 ]);
@@ -293,7 +293,7 @@ $monitor->delete() # destroy the monitor
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
-For Error Tracking, set `ingestKey` and optionally `ingestUrl` (`CRONITOR_INGEST_URL`), `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
+For Error Tracking, set `ingestKey` (`CRONITOR_INGEST_KEY`) and optionally `ingestUrl` (`CRONITOR_INGEST_URL`), `release` (`CRONITOR_RELEASE`) and `captureExceptions` (default `true`):
 
 ```php
 $cronitor = new Cronitor\Client('apiKey123', [

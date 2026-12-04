@@ -52,7 +52,7 @@ class Client
         $this->apiVersion = $optApiVersion ?: getenv('CRONITOR_API_VERSION');
         $this->environment = $optEnvironment ?: getenv('CRONITOR_ENVIRONMENT') ?: null;
         $this->dsn = $optDsn !== null ? $optDsn : (getenv('CRONITOR_DSN') ?: null);
-        $this->ingestKey = $optIngestKey;
+        $this->ingestKey = $optIngestKey !== null ? $optIngestKey : (getenv('CRONITOR_INGEST_KEY') ?: null);
         $this->ingestUrl = $optIngestUrl !== null ? $optIngestUrl : (getenv('CRONITOR_INGEST_URL') ?: null);
         $this->release = $optRelease !== null ? $optRelease : (getenv('CRONITOR_RELEASE') ?: null);
         $this->captureExceptions = $optCaptureExceptions;

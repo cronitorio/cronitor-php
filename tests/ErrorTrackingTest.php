@@ -757,6 +757,47 @@ PHP;
         }
     }
 
+    private function withEnv(array $vars, callable $fn)
+    {
+        $saved = [];
+        foreach ($vars as $name => $value) {
+            $saved[$name] = getenv($name);
+            putenv($value === null ? $name : $name . '=' . $value);
+        }
+        try {
+            return $fn();
+        } finally {
+            foreach ($saved as $name => $value) {
+                putenv($value === false ? $name : $name . '=' . $value);
+            }
+        }
+    }
+
+    private function recorderTransport(\ArrayObject $recorded)
+    {
+        return new Transport(function ($url, $body, $headers, $timeout) use ($recorded) {
+            $recorded->append(['url' => $url, 'body' => $body, 'headers' => $headers, 'timeout' => $timeout]);
+            return ['code' => 200, 'headers' => [], 'error' => null];
+        });
+    }
+
+    public function testIngestKeyIsReadFromTheEnvironment()
+    {
+        $env = ['CRONITOR_INGEST_KEY' => 'env_key', 'CRONITOR_DSN' => null, 'CRONITOR_INGEST_URL' => null];
+        $this->withEnv($env, function () {
+            $recorded = new \ArrayObject();
+            $client = new Client(null);
+            $client->setTransport($this->recorderTransport($recorded));
+            $this->assertIsString($client->captureMessage('key from the environment'));
+            $this->assertStringContainsString('sentry_key=env_key,', $recorded[0]['headers']['X-Sentry-Auth']);
+
+            $client = new Client(null, ['ingestKey' => 'option_key']);
+            $client->setTransport($this->recorderTransport($recorded));
+            $client->captureMessage('the option wins');
+            $this->assertStringContainsString('sentry_key=option_key,', $recorded[1]['headers']['X-Sentry-Auth']);
+        });
+    }
+
     public function testDsnOnlyCaptureWithoutApiKey()
     {
         $this->withClearedEnv(['CRONITOR_API_KEY', 'CRONITOR_DSN'], function () {
