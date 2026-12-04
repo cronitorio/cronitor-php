@@ -13,6 +13,7 @@ In this guide:
 - [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading](#upgrading)
 
 ## Installation
 
@@ -317,6 +318,20 @@ $cronitor = new Cronitor\Client('apiKey123', [
     'captureExceptions' => true,
 ]);
 ```
+
+## Upgrading
+
+### 1.2.0
+
+Nothing has to change in code written for 1.1. These are the differences you may notice:
+
+- **`ext-zlib` is required.** Error events are sent gzipped.
+- **`$cronitor->job()` reports every `\Throwable`.** A callback that throws an `\Error` (`TypeError`, `DivisionByZeroError`, ...) now sends the `fail` ping; before, only an `\Exception` did. The original throwable is rethrown unchanged.
+- **Fail pings with spaces in the message arrive.** Ping values are URL-encoded. Before, a `fail` ping whose message had a space was rejected by curl and never sent.
+- **A ping can no longer break a job.** An error thrown while `job()` sends a ping is logged with `error_log` and the job carries on.
+- **REST API calls wait up to 10 seconds** (`timeout`, `CRONITOR_TIMEOUT`). `$monitor->pause()` used to wait 5 seconds. Pings still wait 5 seconds (`ingestTimeout`, `CRONITOR_INGEST_TIMEOUT`).
+- **New environment variables are read:** `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, `CRONITOR_RELEASE`, `CRONITOR_TIMEOUT` and `CRONITOR_INGEST_TIMEOUT`. `CRONITOR_INGEST_URL` moves telemetry pings as well as error events; EU accounts set it to `https://eu.cronitor.link`.
+- **With an ingest key set, a failing `job()` also sends an error event.** The event is sent inside the call, so a failing job can take up to `ingestTimeout` longer when the ingest host does not answer. Set `captureExceptions` to `false` to turn this off.
 
 ## Contributing
 
