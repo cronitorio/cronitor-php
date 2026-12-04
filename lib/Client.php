@@ -9,6 +9,7 @@ class Client
     const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
+    const MAX_REMEMBERED_THROWABLES = 16;
     public $config;
     public $apiKey;
     public $apiVersion;
@@ -25,6 +26,7 @@ class Client
 
     private $transport;
     private $jobStack = [];
+    private $capturedThrowables = [];
 
     public function __construct($apiKey, $apiVersion = null, $environment = null)
     {
@@ -103,6 +105,31 @@ class Client
     public function captureMessage($message, $options = [])
     {
         return Capture::captureMessage($this, $message, is_array($options) ? $options : []);
+    }
+
+    /**
+     * Records that a throwable was captured, so job() does not send it a second time.
+     * Only the most recent throwables are kept; weak references are used where PHP has them.
+     */
+    public function rememberCaptured($throwable)
+    {
+        $this->capturedThrowables[] = class_exists('WeakReference', false)
+            ? \WeakReference::create($throwable)
+            : $throwable;
+        if (count($this->capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
+            array_shift($this->capturedThrowables);
+        }
+    }
+
+    public function wasCaptured($throwable)
+    {
+        foreach ($this->capturedThrowables as $entry) {
+            $captured = $entry instanceof \WeakReference ? $entry->get() : $entry;
+            if ($captured === $throwable) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public function flush($timeout = 2.0)
@@ -241,7 +268,7 @@ class Client
                 ? (bool) $options['captureExceptions']
                 : (bool) $this->captureExceptions;
 
-            if ($shouldCapture && $this->envelopeCredentials() !== null) {
+            if ($shouldCapture && !$this->wasCaptured($e) && $this->envelopeCredentials() !== null) {
                 $this->captureException($e, [
                     'monitor' => $key,
                     'series' => $series,

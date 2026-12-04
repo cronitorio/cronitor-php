@@ -286,6 +286,43 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame(['type' => 'cronitor.job', 'handled' => false], $second['exception']['values'][0]['mechanism']);
     }
 
+    public function testJobDoesNotSendAnExceptionThatWasAlreadyCaptured()
+    {
+        test::double('Cronitor\HttpClient', ['get' => ['code' => 200, 'content' => '']]);
+        list($client, $recorded) = $this->makeRecorderClient();
+
+        $nested = new \RuntimeException('nested failure');
+        try {
+            $client->job('outer-job', function () use ($client, $nested) {
+                $client->job('inner-job', function () use ($nested) {
+                    throw $nested;
+                });
+            });
+            $this->fail('Expected the exception to be rethrown');
+        } catch (\RuntimeException $e) {
+            $this->assertSame($nested, $e);
+        }
+        $this->assertCount(1, $recorded);
+        $event = $this->decodeEnvelope($recorded[0]['body'])['payload'];
+        $this->assertSame('inner-job', $event['tags']['cronitor.monitor']);
+
+        $handled = new \RuntimeException('captured by the application');
+        try {
+            $client->job('billing-job', function () use ($client, $handled) {
+                $client->captureException($handled);
+                throw $handled;
+            });
+        } catch (\RuntimeException $e) {
+            $this->assertSame($handled, $e);
+        }
+        $this->assertCount(2, $recorded);
+        $event = $this->decodeEnvelope($recorded[1]['body'])['payload'];
+        $this->assertSame('generic', $event['exception']['values'][0]['mechanism']['type']);
+
+        $this->assertIsString($client->captureException($handled));
+        $this->assertCount(3, $recorded);
+    }
+
     public function testJobStillCapturesAndRethrowsWhenFailPingThrows()
     {
         test::double('Cronitor\Monitor', [

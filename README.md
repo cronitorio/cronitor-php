@@ -117,7 +117,7 @@ Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by 
 
 ### Exceptions inside `$cronitor->job`
 
-When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown.
+When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time.
 
 Auto-capture defaults to `true`. Disable it globally or per job:
 

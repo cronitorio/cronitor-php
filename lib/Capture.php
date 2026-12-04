@@ -37,6 +37,7 @@ class Capture
             if ($credentials === null) {
                 return null;
             }
+            $client->rememberCaptured($throwable);
             $mechanism = isset($options['mechanism']) ? self::safeStr($options['mechanism']) : 'generic';
             $handled = array_key_exists('handled', $options) ? (bool) $options['handled'] : true;
 
