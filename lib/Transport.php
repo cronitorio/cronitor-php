@@ -144,7 +144,7 @@ class Transport
                 $this->reportedRejectedKey = true;
                 \error_log(sprintf('Cronitor rejected the ingest key (HTTP %d). Check ingestKey.', $status), 0);
             }
-        } elseif ($status >= 400) {
+        } elseif ($status >= 300) {
             $this->reportFailure(sprintf('Cronitor rejected an envelope with HTTP %d', $status));
         } elseif ($status === 0) {
             $error = is_array($response) && isset($response['error']) && is_string($response['error'])
@@ -153,8 +153,9 @@ class Transport
             $this->reportFailure(sprintf('Cronitor could not send an envelope to %s: %s', $url, $error));
         }
 
-        // No response at all (status 0) and server errors are outages: the next capture would wait just as long.
-        if ($status === 0 || $status >= 500) {
+        // No response at all (status 0), a redirect and a server error will not go away with the next
+        // event: the next capture would only wait just as long.
+        if ($status === 0 || ($status >= 300 && $status < 400) || $status >= 500) {
             $this->pauseAfterFailure();
         }
         return false;
@@ -226,7 +227,7 @@ class Transport
             CURLOPT_TIMEOUT_MS => max(1, (int) ceil($timeout * 1000)),
             CURLOPT_NOSIGNAL => true,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HEADER => false,
             CURLOPT_HEADERFUNCTION => function ($curl, $headerLine) use (&$responseHeaders) {
                 $parts = explode(':', $headerLine, 2);

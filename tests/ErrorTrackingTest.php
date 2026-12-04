@@ -710,6 +710,42 @@ PHP;
         }
     }
 
+    public function testEnvelopePostDoesNotFollowRedirects()
+    {
+        $serverCode = <<<'PHP'
+$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+if (!$server) {
+    exit(1);
+}
+$addr = stream_socket_get_name($server, false);
+echo $addr . "\n";
+flush();
+$requests = 0;
+while ($requests < 3 && ($conn = @stream_socket_accept($server, $requests === 0 ? 5 : 0.5))) {
+    $requests += 1;
+    stream_set_timeout($conn, 2);
+    fread($conn, 65536);
+    fwrite($conn, "HTTP/1.1 302 Found\r\nLocation: http://$addr/again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    fclose($conn);
+}
+echo $requests . "\n";
+PHP;
+        $proc = proc_open([PHP_BINARY, '-r', $serverCode], [1 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($proc);
+
+        try {
+            $addr = trim((string) fgets($pipes[1]));
+            $client = new Client(null, ['ingestKey' => 'ing_abc123', 'ingestUrl' => 'http://' . $addr]);
+
+            $this->assertNull($client->captureMessage('redirected'));
+            $this->assertNull($client->captureMessage('skipped while paused'));
+            $this->assertSame('1', trim((string) fgets($pipes[1])));
+        } finally {
+            fclose($pipes[1]);
+            proc_close($proc);
+        }
+    }
+
     public function testTagsAndExtraAlwaysEncodeAsJsonObjects()
     {
         list($client, $recorded) = $this->makeRecorderClient();
