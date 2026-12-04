@@ -29,7 +29,7 @@ class Monitor
         $this->monitorClient = new HttpClient($monitorApiUrl, $this->apiKey, $this->apiVersion);
     }
 
-    public static function put($apiKey, $apiVersion, $params = [])
+    public static function put($apiKey, $apiVersion, $params = [], $timeout = null)
     {
         $rollback = isset($params['rollback']) ? $params['rollback'] : false;
         unset($params['rollback']);
@@ -39,7 +39,7 @@ class Monitor
         $response = $client->put('', [
             'monitors' => $monitors,
             'rollback' => $rollback,
-        ], ['timeout' => 10]);
+        ], ['timeout' => self::apiTimeout($timeout)]);
 
         $code = $response['code'];
         switch ($code) {
@@ -62,10 +62,13 @@ class Monitor
         }
     }
 
-    public static function getYaml($apiKey, $apiVersion)
+    public static function getYaml($apiKey, $apiVersion, $timeout = null)
     {
         $client = self::getMonitorHttpClient($apiKey, $apiVersion);
-        $params = ['timeout' => 25, 'headers' => ['Accept' => 'application/yaml']];
+        $params = [
+            'timeout' => max(25, self::apiTimeout($timeout)),
+            'headers' => ['Accept' => 'application/yaml'],
+        ];
         $response = $client->get('.yaml', $params);
         $content = $response['content'];
         if ($response['code'] == 200) {
@@ -75,10 +78,10 @@ class Monitor
         throw new \Exception("Unexpected error: $content");
     }
 
-    public static function delete($apiKey, $apiVersion, $key)
+    public static function delete($apiKey, $apiVersion, $key, $timeout = null)
     {
         $client = self::getMonitorHttpClient($apiKey, $apiVersion);
-        $response = $client->delete("/$key", ['timeout' => 10]);
+        $response = $client->delete("/$key", ['timeout' => self::apiTimeout($timeout)]);
 
         if ($response['code'] != 204) {
             \error_log("Error deleting monitor: $key", 0);
@@ -104,7 +107,7 @@ class Monitor
         try {
             $queryString = $this->buildPingQuery($params);
             $client = $this->getPingClient($retryCount);
-            $response = $client->get("?$queryString");
+            $response = $client->get("?$queryString", ['timeout' => $this->ingestTimeout()]);
             $responseCode = $response['code'];
 
             if ($responseCode !== 200) {
@@ -133,7 +136,7 @@ class Monitor
             $path .= "/$hours";
         }
 
-        $response = $this->monitorClient->get($path, ['timeout' => 5]);
+        $response = $this->monitorClient->get($path, ['timeout' => $this->clientTimeout()]);
         return $response['code'] >= 200 && $response['code'] <= 299;
     }
 
@@ -153,7 +156,7 @@ class Monitor
             return null;
         }
 
-        $response = $this->monitorClient->get('', ['timeout' => 10]);
+        $response = $this->monitorClient->get('', ['timeout' => $this->clientTimeout()]);
         $this->data = json_decode($response['content']);
         return $this->data;
     }
@@ -234,6 +237,25 @@ class Monitor
             && Ingest::baseUrl($this->ingestUrl()) === Ingest::DEFAULT_INGEST_URL;
         $url = $useFallback ? $this->getFallbackPingApiUrl() : $this->getPingApiUrl();
         return new HttpClient($url, $this->apiKey, $this->apiVersion);
+    }
+
+    private static function apiTimeout($timeout)
+    {
+        return HttpClient::timeoutSeconds($timeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
+    }
+
+    private function clientTimeout()
+    {
+        return self::apiTimeout($this->client !== null ? $this->client->timeout : null);
+    }
+
+    private function ingestTimeout()
+    {
+        return HttpClient::timeoutSeconds(
+            $this->client !== null ? $this->client->ingestTimeout : null,
+            'CRONITOR_INGEST_TIMEOUT',
+            HttpClient::DEFAULT_INGEST_TIMEOUT
+        );
     }
 
     private function ingestUrl()

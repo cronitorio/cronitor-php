@@ -21,9 +21,14 @@ class Transport
     /**
      * Sends the event before returning. True only when the server accepted it (HTTP 2xx).
      */
-    public function submitEvent(array $event, $credentials, $timeout = Ingest::SEND_TIMEOUT)
+    public function submitEvent(array $event, $credentials, $timeout = null)
     {
         try {
+            $timeout = HttpClient::timeoutSeconds(
+                $timeout,
+                'CRONITOR_INGEST_TIMEOUT',
+                HttpClient::DEFAULT_INGEST_TIMEOUT
+            );
             if (!is_array($credentials) || !isset($credentials['url'], $credentials['ingestKey'])) {
                 return false;
             }

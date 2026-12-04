@@ -10,16 +10,18 @@ class ErrorApp
     public $apiVersion;
     public $key;
     public $data;
+    public $timeout;
     public $ingestKey;
     public $ingestUrl;
 
     private $httpClient;
 
-    public function __construct($key, $apiKey = null, $apiVersion = null)
+    public function __construct($key, $apiKey = null, $apiVersion = null, $timeout = null)
     {
         $this->key = $key;
         $this->apiKey = $apiKey;
         $this->apiVersion = $apiVersion;
+        $this->timeout = self::apiTimeout($timeout);
         $this->httpClient = new HttpClient(
             self::BASE_ERROR_APPS_API_URL . "/$key",
             $this->apiKey,
@@ -27,20 +29,20 @@ class ErrorApp
         );
     }
 
-    public static function create($apiKey, $apiVersion, $params = [])
+    public static function create($apiKey, $apiVersion, $params = [], $timeout = null)
     {
         $payload = is_string($params) ? ['name' => $params] : (is_array($params) ? $params : []);
         $client = self::getHttpClient($apiKey, $apiVersion);
-        $response = $client->post('', $payload, ['timeout' => 10]);
+        $response = $client->post('', $payload, ['timeout' => self::apiTimeout($timeout)]);
         self::checkResponse($response);
 
         $data = json_decode($response['content'], true);
-        $app = new self($data['key'], $apiKey, $apiVersion);
+        $app = new self($data['key'], $apiKey, $apiVersion, $timeout);
         $app->setData($data);
         return $app;
     }
 
-    public static function list($apiKey, $apiVersion, $params = [])
+    public static function list($apiKey, $apiVersion, $params = [], $timeout = null)
     {
         $page = isset($params['page']) ? (int) $params['page'] : 1;
         $pageSize = isset($params['pageSize']) && (int) $params['pageSize'] > 0 ? (int) $params['pageSize'] : 50;
@@ -55,13 +57,13 @@ class ErrorApp
                 'page' => $currentPage,
                 'pageSize' => $pageSize,
             ]);
-            $response = $client->get("?$query", ['timeout' => 10]);
+            $response = $client->get("?$query", ['timeout' => self::apiTimeout($timeout)]);
             self::checkResponse($response);
 
             $body = json_decode($response['content'], true);
             $items = self::extractList($body, ['error_apps', 'apps', 'data']);
             foreach ($items as $item) {
-                $app = new self($item['key'], $apiKey, $apiVersion);
+                $app = new self($item['key'], $apiKey, $apiVersion, $timeout);
                 $app->setData($item);
                 $apps[] = $app;
             }
@@ -80,7 +82,7 @@ class ErrorApp
         if ($this->data !== null) {
             return $this->data;
         }
-        $response = $this->httpClient->get('', ['timeout' => 10]);
+        $response = $this->httpClient->get('', ['timeout' => $this->timeout]);
         self::checkResponse($response, $this->key);
         $this->setData(json_decode($response['content'], true));
         return $this->data;
@@ -110,7 +112,7 @@ class ErrorApp
     public function update($params = [])
     {
         $payload = is_string($params) ? ['name' => $params] : (is_array($params) ? $params : []);
-        $response = $this->httpClient->patch('', $payload, ['timeout' => 10]);
+        $response = $this->httpClient->patch('', $payload, ['timeout' => $this->timeout]);
         self::checkResponse($response, $this->key);
         $this->setData(json_decode($response['content'], true));
         return $this;
@@ -118,17 +120,22 @@ class ErrorApp
 
     public function delete()
     {
-        $response = $this->httpClient->delete('', ['timeout' => 10]);
+        $response = $this->httpClient->delete('', ['timeout' => $this->timeout]);
         self::checkResponse($response, $this->key);
         return true;
     }
 
     public function rotateKey()
     {
-        $response = $this->httpClient->post('/rotate-key', null, ['timeout' => 10]);
+        $response = $this->httpClient->post('/rotate-key', null, ['timeout' => $this->timeout]);
         self::checkResponse($response, $this->key);
         $this->setData(json_decode($response['content'], true));
         return $this;
+    }
+
+    private static function apiTimeout($timeout)
+    {
+        return HttpClient::timeoutSeconds($timeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
     }
 
     private static function getHttpClient($apiKey, $apiVersion)

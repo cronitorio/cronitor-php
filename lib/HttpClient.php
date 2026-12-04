@@ -8,6 +8,29 @@ class HttpClient
     public $apiVersion;
     public $apiKey;
 
+    const DEFAULT_TIMEOUT = 10;
+    const DEFAULT_INGEST_TIMEOUT = 5;
+
+    /**
+     * A timeout in seconds from a setting, else from the named environment variable, else the default.
+     * Anything that is not a positive number counts as not set.
+     */
+    public static function timeoutSeconds($value, $envName, $default)
+    {
+        foreach ([$value, getenv($envName)] as $candidate) {
+            if (is_string($candidate)) {
+                $candidate = trim($candidate);
+            }
+            if ((is_int($candidate) || is_float($candidate) || is_string($candidate)) && is_numeric($candidate)) {
+                $seconds = (float) $candidate;
+                if (is_finite($seconds) && $seconds > 0) {
+                    return $seconds;
+                }
+            }
+        }
+        return (float) $default;
+    }
+
     public function __construct($baseUrl, $apiKey, $apiVersion)
     {
         $this->baseUrl = $baseUrl;
@@ -47,7 +70,8 @@ class HttpClient
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_CUSTOMREQUEST => $httpMethod,
             CURLOPT_USERPWD => $this->apiKey . ":",
-            CURLOPT_TIMEOUT => isset($params['timeout']) ? $params['timeout'] : 5,
+            CURLOPT_TIMEOUT_MS => max(1, (int) ceil((isset($params['timeout']) ? $params['timeout'] : 5) * 1000)),
+            CURLOPT_NOSIGNAL => true,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_HEADER => 0,

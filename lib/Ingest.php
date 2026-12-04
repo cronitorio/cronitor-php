@@ -8,7 +8,6 @@ class Ingest
     const SDK_VERSION = '1.2.0';
 
     const DEFAULT_INGEST_URL = 'https://cronitor.link';
-    const SEND_TIMEOUT = 5;
     const FAILURE_PAUSE = 30.0;
     const MAX_RETRY_AFTER = 60.0;
     const MAX_EVENT_BYTES = 921600; // 900 * 1024

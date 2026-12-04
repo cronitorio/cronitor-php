@@ -10,14 +10,16 @@ class ErrorGroup
     public $apiVersion;
     public $key;
     public $data;
+    public $timeout;
 
     private $httpClient;
 
-    public function __construct($key, $apiKey = null, $apiVersion = null)
+    public function __construct($key, $apiKey = null, $apiVersion = null, $timeout = null)
     {
         $this->key = $key;
         $this->apiKey = $apiKey;
         $this->apiVersion = $apiVersion;
+        $this->timeout = self::apiTimeout($timeout);
         $this->httpClient = new HttpClient(
             self::BASE_ERRORS_API_URL . "/$key",
             $this->apiKey,
@@ -25,7 +27,7 @@ class ErrorGroup
         );
     }
 
-    public static function list($apiKey, $apiVersion, $params = [])
+    public static function list($apiKey, $apiVersion, $params = [], $timeout = null)
     {
         $filterKeys = ['app', 'env', 'status', 'level', 'start', 'end', 'q', 'orderBy'];
         $filters = [];
@@ -48,13 +50,13 @@ class ErrorGroup
                 'page' => $currentPage,
                 'pageSize' => $pageSize,
             ]));
-            $response = $client->get("?$query", ['timeout' => 10]);
+            $response = $client->get("?$query", ['timeout' => self::apiTimeout($timeout)]);
             self::checkResponse($response);
 
             $body = json_decode($response['content'], true);
             $items = self::extractList($body, ['errors', 'data', 'groups']);
             foreach ($items as $item) {
-                $group = new self($item['key'], $apiKey, $apiVersion);
+                $group = new self($item['key'], $apiKey, $apiVersion, $timeout);
                 $group->setData($item);
                 $groups[] = $group;
             }
@@ -73,7 +75,7 @@ class ErrorGroup
         if ($this->data !== null) {
             return $this->data;
         }
-        $response = $this->httpClient->get('', ['timeout' => 10]);
+        $response = $this->httpClient->get('', ['timeout' => $this->timeout]);
         self::checkResponse($response, "ErrorGroup '{$this->key}' not found");
         $this->setData(json_decode($response['content'], true));
         return $this->data;
@@ -88,7 +90,7 @@ class ErrorGroup
     public function update($params = [])
     {
         $payload = is_string($params) ? ['status' => $params] : (is_array($params) ? $params : []);
-        $response = $this->httpClient->patch('', $payload, ['timeout' => 10]);
+        $response = $this->httpClient->patch('', $payload, ['timeout' => $this->timeout]);
         self::checkResponse($response, "ErrorGroup '{$this->key}' not found");
         $this->setData(json_decode($response['content'], true));
         return $this;
@@ -105,16 +107,21 @@ class ErrorGroup
             }
         }
         $query = http_build_query($queryParams);
-        $response = $this->httpClient->get("/events?$query", ['timeout' => 10]);
+        $response = $this->httpClient->get("/events?$query", ['timeout' => $this->timeout]);
         self::checkResponse($response, "ErrorGroup '{$this->key}' not found");
         return json_decode($response['content'], true);
     }
 
     public function event($eventId)
     {
-        $response = $this->httpClient->get("/events/$eventId", ['timeout' => 10]);
+        $response = $this->httpClient->get("/events/$eventId", ['timeout' => $this->timeout]);
         self::checkResponse($response, "Error event '$eventId' not found");
         return json_decode($response['content'], true);
+    }
+
+    private static function apiTimeout($timeout)
+    {
+        return HttpClient::timeoutSeconds($timeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
     }
 
     private static function getHttpClient($apiKey, $apiVersion)

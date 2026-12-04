@@ -17,6 +17,8 @@ class Client
     public $ingestKey;
     public $ingestUrl;
     public $release;
+    public $timeout;
+    public $ingestTimeout;
     public $captureExceptions = true;
     public $errorApps;
     public $errorGroups;
@@ -31,6 +33,8 @@ class Client
         $optIngestKey = null;
         $optIngestUrl = null;
         $optRelease = null;
+        $optTimeout = null;
+        $optIngestTimeout = null;
         $optCaptureExceptions = true;
 
         if (is_array($apiVersion)) {
@@ -40,6 +44,8 @@ class Client
             $optIngestKey = array_key_exists('ingestKey', $options) ? $options['ingestKey'] : null;
             $optIngestUrl = array_key_exists('ingestUrl', $options) ? $options['ingestUrl'] : null;
             $optRelease = array_key_exists('release', $options) ? $options['release'] : null;
+            $optTimeout = array_key_exists('timeout', $options) ? $options['timeout'] : null;
+            $optIngestTimeout = array_key_exists('ingestTimeout', $options) ? $options['ingestTimeout'] : null;
             $optCaptureExceptions = array_key_exists('captureExceptions', $options)
                 ? (bool) $options['captureExceptions']
                 : true;
@@ -51,15 +57,21 @@ class Client
         $this->ingestKey = $optIngestKey !== null ? $optIngestKey : (getenv('CRONITOR_INGEST_KEY') ?: null);
         $this->ingestUrl = $optIngestUrl !== null ? $optIngestUrl : (getenv('CRONITOR_INGEST_URL') ?: null);
         $this->release = $optRelease !== null ? $optRelease : (getenv('CRONITOR_RELEASE') ?: null);
+        $this->timeout = HttpClient::timeoutSeconds($optTimeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
+        $this->ingestTimeout = HttpClient::timeoutSeconds(
+            $optIngestTimeout,
+            'CRONITOR_INGEST_TIMEOUT',
+            HttpClient::DEFAULT_INGEST_TIMEOUT
+        );
         $this->captureExceptions = $optCaptureExceptions;
         $this->config = getenv('CRONITOR_CONFIG') ?: null;
         if ($this->config !== null) {
             $this->readConfig();
         }
 
-        $this->monitors = new Monitors($this->apiKey, $this->apiVersion);
-        $this->errorApps = new ErrorApps($this->apiKey, $this->apiVersion);
-        $this->errorGroups = new ErrorGroups($this->apiKey, $this->apiVersion);
+        $this->monitors = new Monitors($this->apiKey, $this->apiVersion, $this->timeout);
+        $this->errorApps = new ErrorApps($this->apiKey, $this->apiVersion, $this->timeout);
+        $this->errorGroups = new ErrorGroups($this->apiKey, $this->apiVersion, $this->timeout);
         $this->transport = new Transport();
     }
 
@@ -70,12 +82,12 @@ class Client
 
     public function errorApp($key)
     {
-        return new ErrorApp($key, $this->apiKey, $this->apiVersion);
+        return new ErrorApp($key, $this->apiKey, $this->apiVersion, $this->timeout);
     }
 
     public function errorGroup($key)
     {
-        return new ErrorGroup($key, $this->apiKey, $this->apiVersion);
+        return new ErrorGroup($key, $this->apiKey, $this->apiVersion, $this->timeout);
     }
 
     public function envelopeCredentials()
@@ -191,7 +203,7 @@ class Client
         $configPath = $this->config ?: self::DEFAULT_CONFIG_PATH;
         $file = fopen($configPath, 'w');
         try {
-            $config = Monitor::getYaml($this->apiKey, $this->apiVersion);
+            $config = Monitor::getYaml($this->apiKey, $this->apiVersion, $this->timeout);
             fwrite($file, $config);
         } finally {
             fclose($file);

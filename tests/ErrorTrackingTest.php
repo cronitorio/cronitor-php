@@ -802,6 +802,71 @@ PHP;
         $this->assertStringStartsWith('https://eu.cronitor.link/p/api_key/nightly?', $urls[3]);
     }
 
+    public function testTimeoutIsForTheRestApiAndIngestTimeoutForPingsAndEvents()
+    {
+        $seen = new \ArrayObject();
+        test::double('Cronitor\HttpClient', [
+            'get' => function ($path, $params = []) use ($seen) {
+                $seen->append(isset($params['timeout']) ? $params['timeout'] : null);
+                return ['code' => 200, 'content' => '{"data": []}'];
+            },
+            'put' => function ($path, $body = [], $params = []) use ($seen) {
+                $seen->append(isset($params['timeout']) ? $params['timeout'] : null);
+                return ['code' => 200, 'content' => '{"monitors": []}'];
+            },
+        ]);
+
+        $calls = function (Client $client) use ($seen) {
+            $recorded = new \ArrayObject();
+            $client->setTransport($this->recorderTransport($recorded));
+            $client->monitor('nightly')->ping();
+            $client->captureMessage('timed');
+            $client->monitors->put(['monitors' => []]);
+            $client->errorApps->list();
+            $client->errorGroup('err_1')->events();
+            $out = array_merge([$recorded[0]['timeout']], array_slice($seen->getArrayCopy(), -4));
+            return array_map('floatval', $out);
+        };
+
+        $this->withEnv(['CRONITOR_TIMEOUT' => null, 'CRONITOR_INGEST_TIMEOUT' => null], function () use ($calls) {
+            $this->assertSame([5.0, 5.0, 10.0, 10.0, 10.0], $calls(new Client('api_key', ['ingestKey' => 'k'])));
+            $this->assertSame(
+                [1.5, 1.5, 3.0, 3.0, 3.0],
+                $calls(new Client('api_key', ['ingestKey' => 'k', 'timeout' => 3, 'ingestTimeout' => 1.5]))
+            );
+            $this->assertSame(
+                [5.0, 5.0, 10.0, 10.0, 10.0],
+                $calls(new Client('api_key', ['ingestKey' => 'k', 'timeout' => 'soon', 'ingestTimeout' => -1]))
+            );
+        });
+        $this->withEnv(['CRONITOR_TIMEOUT' => '7', 'CRONITOR_INGEST_TIMEOUT' => '2'], function () use ($calls) {
+            $this->assertSame([2.0, 2.0, 7.0, 7.0, 7.0], $calls(new Client('api_key', ['ingestKey' => 'k'])));
+        });
+    }
+
+    public function testIngestTimeoutBoundsACaptureAgainstAStalledHost()
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertNotFalse($server, $errstr);
+
+        try {
+            $client = new Client(null, [
+                'ingestKey' => 'ing_stalled',
+                'ingestUrl' => 'http://' . stream_socket_get_name($server, false),
+                'ingestTimeout' => 0.2,
+            ]);
+
+            $start = microtime(true);
+            $this->assertNull($client->captureMessage('stalled endpoint'));
+            $elapsed = microtime(true) - $start;
+
+            $this->assertGreaterThan(0.15, $elapsed);
+            $this->assertLessThan(1.5, $elapsed);
+        } finally {
+            fclose($server);
+        }
+    }
+
     public function testCaptureWithoutApiKey()
     {
         $this->withEnv(['CRONITOR_API_KEY' => null], function () {
