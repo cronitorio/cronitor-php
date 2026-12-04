@@ -21,6 +21,7 @@ class Capture
     const MAX_FRAMES = 100;
     const MAX_LINE_LENGTH = 1000;
     const CONTEXT_LINES = 5;
+    const MAX_CACHED_SOURCE_FILES = 8;
 
     const EVENT_LEVELS = [
         'fatal' => 'fatal',
@@ -31,6 +32,8 @@ class Capture
         'info' => 'info',
         'debug' => 'debug',
     ];
+
+    private static $sourceFiles = [];
 
     public static function captureException(Client $client, $throwable, array $options = [])
     {
@@ -49,9 +52,13 @@ class Capture
             $handled = array_key_exists('handled', $options) ? (bool) $options['handled'] : true;
 
             $event = self::baseEvent($client, $options, 'error');
-            $event['exception'] = [
-                'values' => self::exceptionValues($throwable, $mechanism, $handled),
-            ];
+            try {
+                $event['exception'] = [
+                    'values' => self::exceptionValues($throwable, $mechanism, $handled),
+                ];
+            } finally {
+                self::$sourceFiles = [];
+            }
 
             return $client->getTransport()->submitEvent($event, $credentials, $client->ingestTimeout) ? $event['event_id'] : null;
         } catch (\Throwable $e) {
@@ -340,11 +347,7 @@ class Capture
         if ($absPath === '' || $absPath === '[internal]' || !$lineno || $lineno < 1) {
             return $empty;
         }
-        if (!is_file($absPath) || !is_readable($absPath)) {
-            return $empty;
-        }
-
-        $lines = @file($absPath, FILE_IGNORE_NEW_LINES);
+        $lines = self::sourceLines($absPath);
         if ($lines === false || $lineno > count($lines)) {
             return $empty;
         }
@@ -364,6 +367,23 @@ class Capture
             'context_line' => $slice[$offset],
             'post_context' => array_slice($slice, $offset + 1),
         ];
+    }
+
+    /**
+     * The lines of a source file, or false. The files read last are kept while one event is built,
+     * because the frames of a stack trace keep returning to the same few files.
+     */
+    private static function sourceLines($absPath)
+    {
+        if (!array_key_exists($absPath, self::$sourceFiles)) {
+            if (count(self::$sourceFiles) >= self::MAX_CACHED_SOURCE_FILES) {
+                array_shift(self::$sourceFiles);
+            }
+            self::$sourceFiles[$absPath] = is_file($absPath) && is_readable($absPath)
+                ? @file($absPath, FILE_IGNORE_NEW_LINES)
+                : false;
+        }
+        return self::$sourceFiles[$absPath];
     }
 
     private static function normalizeLevel($level, $fallback)
