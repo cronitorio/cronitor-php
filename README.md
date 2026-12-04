@@ -113,6 +113,8 @@ $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']
 
 `captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent or not accepted (for example when `ingestKey` is not configured or the ingest host cannot be reached). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
 
+Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB loses its source context, then `extra`, then all but the last 20 frames of each exception.
+
 Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by default). After a failed send (connection error, timeout or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
 
 ### Exceptions inside `$cronitor->job`

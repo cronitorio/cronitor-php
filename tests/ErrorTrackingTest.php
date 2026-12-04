@@ -675,6 +675,38 @@ PHP;
         $this->assertStringContainsString('"extra":{}', $secondRaw);
     }
 
+    public function testOversizedValuesAreCappedSoTheEventStaysUnderTheServerLimit()
+    {
+        $big = str_repeat('A', 3 * 1024 * 1024);
+        $longName = str_repeat('L', 200) . 'Exception';
+        eval('class ' . $longName . ' extends \RuntimeException {}');
+
+        list($client, $recorded) = $this->makeRecorderClient('ing_abc123', ['release' => $big, 'environment' => $big]);
+        $this->assertIsString($client->captureException(new $longName($big), [
+            'fingerprint' => array_fill(0, 40, $big),
+            'mechanism' => $big,
+            'tags' => [$big => $big],
+            'extra' => ['blob' => $big],
+        ]));
+        $this->assertIsString($client->captureMessage($big, ['fingerprint' => $big, 'env' => $big, 'monitor' => $big]));
+
+        foreach ($recorded as $entry) {
+            $this->assertLessThan(1024 * 1024, strlen($this->decodeEnvelope($entry['body'])['payloadRaw']));
+        }
+
+        $event = $this->decodeEnvelope($recorded[0]['body'])['payload'];
+        $this->assertCount(32, $event['fingerprint']);
+        $this->assertSame(1024, strlen($event['fingerprint'][31]));
+        $this->assertSame(255, strlen($event['release']));
+        $this->assertSame(255, strlen($event['environment']));
+        $this->assertSame(128, strlen($event['exception']['values'][0]['type']));
+        $this->assertSame(64, strlen($event['exception']['values'][0]['mechanism']['type']));
+
+        $message = $this->decodeEnvelope($recorded[1]['body'])['payload'];
+        $this->assertSame([str_repeat('A', 1024)], $message['fingerprint']);
+        $this->assertSame(255, strlen($message['environment']));
+    }
+
     public function testNonStringMechanismDoesNotWarnOrThrow()
     {
         list($client, $recorded) = $this->makeRecorderClient();

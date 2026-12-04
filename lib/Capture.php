@@ -12,6 +12,11 @@ class Capture
     const MAX_TAGS = 50;
     const MAX_TAG_KEY_LENGTH = 64;
     const MAX_TAG_VALUE_LENGTH = 400;
+    const MAX_FINGERPRINT_PARTS = 32;
+    const MAX_FINGERPRINT_PART_LENGTH = 1024;
+    const MAX_NAME_LENGTH = 255;
+    const MAX_TYPE_LENGTH = 128;
+    const MAX_MECHANISM_LENGTH = 64;
     const MAX_CHAINED_EXCEPTIONS = 10;
     const MAX_FRAMES = 100;
     const MAX_LINE_LENGTH = 1000;
@@ -38,7 +43,9 @@ class Capture
                 return null;
             }
             $client->rememberCaptured($throwable);
-            $mechanism = isset($options['mechanism']) ? self::safeStr($options['mechanism']) : 'generic';
+            $mechanism = isset($options['mechanism'])
+                ? self::truncate(self::safeStr($options['mechanism']), self::MAX_MECHANISM_LENGTH)
+                : 'generic';
             $handled = array_key_exists('handled', $options) ? (bool) $options['handled'] : true;
 
             $event = self::baseEvent($client, $options, 'error');
@@ -141,29 +148,28 @@ class Capture
             'timestamp' => Ingest::formatTimestamp(),
             'platform' => 'php',
             'level' => self::normalizeLevel(isset($options['level']) ? $options['level'] : null, $defaultLevel),
-            'server_name' => self::hostname(),
+            'server_name' => self::truncate(self::hostname(), self::MAX_NAME_LENGTH),
             'tags' => (object) $eventTags,
             'extra' => (object) $extra,
             'sdk' => Ingest::sdkInfo(),
         ];
 
         if (isset($options['fingerprint'])) {
-            if (is_string($options['fingerprint'])) {
-                $event['fingerprint'] = [$options['fingerprint']];
-            } elseif (is_array($options['fingerprint'])) {
+            $parts = is_string($options['fingerprint']) ? [$options['fingerprint']] : $options['fingerprint'];
+            if (is_array($parts)) {
                 $fp = [];
-                foreach ($options['fingerprint'] as $part) {
-                    $fp[] = self::safeStr($part);
+                foreach (array_slice($parts, 0, self::MAX_FINGERPRINT_PARTS) as $part) {
+                    $fp[] = self::truncate(self::safeStr($part), self::MAX_FINGERPRINT_PART_LENGTH);
                 }
                 $event['fingerprint'] = $fp;
             }
         }
 
         if ($client->release !== null && $client->release !== '') {
-            $event['release'] = self::safeStr($client->release);
+            $event['release'] = self::truncate(self::safeStr($client->release), self::MAX_NAME_LENGTH);
         }
         if ($env !== null && $env !== '') {
-            $event['environment'] = self::safeStr($env);
+            $event['environment'] = self::truncate(self::safeStr($env), self::MAX_NAME_LENGTH);
         }
 
         return $event;
@@ -189,7 +195,7 @@ class Capture
         $values = [];
         foreach ($chain as $link) {
             $values[] = [
-                'type' => get_class($link),
+                'type' => self::truncate(get_class($link), self::MAX_TYPE_LENGTH),
                 'value' => self::truncate(self::safeStr($link->getMessage()), self::MAX_VALUE_LENGTH),
                 'mechanism' => [
                     'type' => $mechanism,
