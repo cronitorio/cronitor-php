@@ -338,7 +338,8 @@ final class ErrorTrackingTest extends TestBase
         $frames = $this->decodeEnvelope($recorded[0]['body'])['payload']['exception']['values'][0]['stacktrace']['frames'];
         $functions = array_column($frames, 'function');
         $this->assertNotContains('Cronitor\Client->job', $functions);
-        $this->assertStringContainsString('{closure}', end($functions));
+        // PHP 8.4 names a closure {closure:Class::method():line}; older versions name it {closure}.
+        $this->assertStringContainsString('{closure', end($functions));
         $this->assertContains('Cronitor\Tests\ErrorTrackingTest->testJobFrameOfTheSdkIsLeftOutOfTheStackTrace', $functions);
         foreach ($frames as $frame) {
             $this->assertStringEndsNotWith('lib/Client.php', $frame['abs_path']);
