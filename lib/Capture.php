@@ -228,7 +228,11 @@ class Capture
             $entry = $trace[$i];
             $nextFunction = isset($trace[$i + 1]) ? self::formatFunction($trace[$i + 1]) : '<main>';
             // The line inside Client::job() that calls the job's callback is not part of the application.
-            if ($nextFunction === Client::class . '->job' && isset($entry['file']) && $entry['file'] === self::clientFile()) {
+            if (
+                $nextFunction === Client::class . '->job'
+                && isset($entry['file'])
+                && $entry['file'] === self::clientFile()
+            ) {
                 continue;
             }
             $rawFrames[] = [
