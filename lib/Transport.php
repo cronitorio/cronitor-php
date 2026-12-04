@@ -10,8 +10,8 @@ class Transport
     private $pausedUntil = 0.0;
     private $rateLimitedUntil = 0.0;
     private $reportedRateLimit = false;
-    private $reportedMissingDsn = false;
-    private $reportedInvalidDsn = false;
+    private $reportedMissingKey = false;
+    private $reportedInvalidKey = false;
 
     public function __construct($send = null)
     {
@@ -21,11 +21,10 @@ class Transport
     /**
      * Sends the event before returning. True only when the server accepted it (HTTP 2xx).
      */
-    public function submitEvent(array $event, $dsn = null, $timeout = Ingest::SEND_TIMEOUT)
+    public function submitEvent(array $event, $credentials, $timeout = Ingest::SEND_TIMEOUT)
     {
         try {
-            $resolved = $this->resolveDsn($dsn);
-            if ($resolved === null) {
+            if (!is_array($credentials) || !isset($credentials['url'], $credentials['ingestKey'])) {
                 return false;
             }
 
@@ -35,8 +34,8 @@ class Transport
             }
 
             $payload = Ingest::eventBytes($event);
-            $envelope = Ingest::eventEnvelope($payload, $event['event_id'], null, $resolved['publicDsn']);
-            return $this->deliver($resolved['url'], $resolved['ingestKey'], $envelope, $timeout);
+            $envelope = Ingest::eventEnvelope($payload, $event['event_id'], null, $credentials['publicDsn']);
+            return $this->deliver($credentials['url'], $credentials['ingestKey'], $envelope, $timeout);
         } catch (\Throwable $e) {
             \error_log('Cronitor could not send an event: ' . $e->getMessage(), 0);
             return false;
@@ -51,35 +50,28 @@ class Transport
         return true;
     }
 
-    private function resolveDsn($dsn)
+    /**
+     * Says once why nothing is captured: no ingest key, or an ingest key or ingest URL that cannot be used.
+     */
+    public function reportNotConfigured($keyGiven)
     {
-        if (is_array($dsn) && isset($dsn['url'], $dsn['ingestKey'])) {
-            return $dsn;
-        }
-        if ($dsn === null || $dsn === '') {
-            if (!$this->reportedMissingDsn) {
-                $this->reportedMissingDsn = true;
+        if ($keyGiven) {
+            if (!$this->reportedInvalidKey) {
+                $this->reportedInvalidKey = true;
                 \error_log(
-                    'No ingestKey detected. Set ingestKey to capture exceptions and messages.',
+                    'Invalid ingestKey or ingestUrl. Set ingestKey to the ingest key of an Error App, not a URL.',
                     0
                 );
             }
-            return null;
+            return;
         }
-
-        $parsed = Ingest::parseDsn($dsn);
-        if ($parsed === null) {
-            if (!$this->reportedInvalidDsn) {
-                $this->reportedInvalidDsn = true;
-                \error_log(
-                    'Invalid Cronitor DSN. Expected https://<ingest_key>@cronitor.link/1.',
-                    0
-                );
-            }
-            return null;
+        if (!$this->reportedMissingKey) {
+            $this->reportedMissingKey = true;
+            \error_log(
+                'No ingestKey detected. Set ingestKey to capture exceptions and messages.',
+                0
+            );
         }
-
-        return $parsed;
     }
 
     private function deliver($url, $ingestKey, $body, $timeout)

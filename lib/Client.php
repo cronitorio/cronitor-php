@@ -14,7 +14,6 @@ class Client
     public $apiVersion;
     public $monitors;
     public $environment;
-    public $dsn;
     public $ingestKey;
     public $ingestUrl;
     public $release;
@@ -29,7 +28,6 @@ class Client
     {
         $optApiVersion = $apiVersion;
         $optEnvironment = $environment;
-        $optDsn = null;
         $optIngestKey = null;
         $optIngestUrl = null;
         $optRelease = null;
@@ -39,7 +37,6 @@ class Client
             $options = $apiVersion;
             $optApiVersion = isset($options['apiVersion']) ? $options['apiVersion'] : null;
             $optEnvironment = isset($options['environment']) ? $options['environment'] : $environment;
-            $optDsn = array_key_exists('dsn', $options) ? $options['dsn'] : null;
             $optIngestKey = array_key_exists('ingestKey', $options) ? $options['ingestKey'] : null;
             $optIngestUrl = array_key_exists('ingestUrl', $options) ? $options['ingestUrl'] : null;
             $optRelease = array_key_exists('release', $options) ? $options['release'] : null;
@@ -51,7 +48,6 @@ class Client
         $this->apiKey = $apiKey ?: getenv('CRONITOR_API_KEY');
         $this->apiVersion = $optApiVersion ?: getenv('CRONITOR_API_VERSION');
         $this->environment = $optEnvironment ?: getenv('CRONITOR_ENVIRONMENT') ?: null;
-        $this->dsn = $optDsn !== null ? $optDsn : (getenv('CRONITOR_DSN') ?: null);
         $this->ingestKey = $optIngestKey !== null ? $optIngestKey : (getenv('CRONITOR_INGEST_KEY') ?: null);
         $this->ingestUrl = $optIngestUrl !== null ? $optIngestUrl : (getenv('CRONITOR_INGEST_URL') ?: null);
         $this->release = $optRelease !== null ? $optRelease : (getenv('CRONITOR_RELEASE') ?: null);
@@ -84,10 +80,7 @@ class Client
 
     public function envelopeCredentials()
     {
-        if (is_string($this->ingestKey) && trim($this->ingestKey) !== '') {
-            return Ingest::credentialsFromKey($this->ingestKey, $this->ingestUrl);
-        }
-        return Ingest::parseDsn($this->dsn);
+        return Ingest::credentialsFromKey($this->ingestKey, $this->ingestUrl);
     }
 
     public function captureException($throwable, $options = [])

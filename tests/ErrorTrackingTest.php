@@ -36,7 +36,7 @@ final class ErrorTrackingTest extends TestBase
         ];
     }
 
-    private function makeRecorderClient($dsn = 'https://ing_abc123@cronitor.link/1', array $options = [], $statusCode = 200, array $responseHeaders = [])
+    private function makeRecorderClient($ingestKey = 'ing_abc123', array $options = [], $statusCode = 200, array $responseHeaders = [])
     {
         $recorded = new \ArrayObject();
         $transport = new Transport(function ($url, $body, $headers, $timeout) use ($recorded, $statusCode, $responseHeaders) {
@@ -52,7 +52,7 @@ final class ErrorTrackingTest extends TestBase
         $config = array_merge([
             'apiVersion' => '2020-10-01',
             'environment' => 'production',
-            'dsn' => $dsn,
+            'ingestKey' => $ingestKey,
             'release' => '2.4.1',
         ], $options);
 
@@ -62,50 +62,47 @@ final class ErrorTrackingTest extends TestBase
         return [$client, $recorded];
     }
 
-    public function testParseDsnValidFormats()
+    public function testIngestKeyAndUrlBuildTheEnvelopeUrl()
     {
-        $std = Ingest::parseDsn('https://ing_abc123@cronitor.link/1');
         $this->assertSame([
             'ingestKey' => 'ing_abc123',
             'url' => 'https://cronitor.link/e',
             'publicDsn' => 'https://ing_abc123@cronitor.link/1',
-        ], $std);
+        ], Ingest::credentialsFromKey(" ing_abc123\n"));
 
-        $trailing = Ingest::parseDsn('https://ing_abc123@cronitor.link/1/');
-        $this->assertSame($std, $trailing);
-
-        $custom = Ingest::parseDsn('http://dev_key@localhost:9100/1');
         $this->assertSame([
             'ingestKey' => 'dev_key',
-            'url' => 'http://localhost:9100/e',
-            'publicDsn' => 'http://dev_key@localhost:9100/1',
-        ], $custom);
+            'url' => 'http://localhost:9100/prefix/e',
+            'publicDsn' => 'http://dev_key@localhost:9100/prefix/1',
+        ], Ingest::credentialsFromKey('dev_key', 'http://localhost:9100/prefix/'));
 
-        $withSecret = Ingest::parseDsn('https://pub_key:secret_part@cronitor.link/42');
-        $this->assertSame([
-            'ingestKey' => 'pub_key',
-            'url' => 'https://cronitor.link/e',
-            'publicDsn' => 'https://pub_key@cronitor.link/42',
-        ], $withSecret);
+        $this->assertSame('https://eu.cronitor.link/e', Ingest::credentialsFromKey('k', 'eu.cronitor.link')['url']);
 
-        $defaultProject = Ingest::parseDsn('https://ing_abc123@cronitor.link');
-        $this->assertSame($std, $defaultProject);
+        $this->assertNull(Ingest::credentialsFromKey(null));
+        $this->assertNull(Ingest::credentialsFromKey('   '));
+        $this->assertNull(Ingest::credentialsFromKey('k', 'ftp://cronitor.link'));
     }
 
-    public function testParseDsnInvalid()
+    public function testDsnIsNotAWayToConfigureCapture()
     {
-        $this->assertNull(Ingest::parseDsn(null));
-        $this->assertNull(Ingest::parseDsn(''));
-        $this->assertNull(Ingest::parseDsn('   '));
-        $this->assertNull(Ingest::parseDsn('not-a-dsn'));
-        $this->assertNull(Ingest::parseDsn('ftp://ing_abc@cronitor.link/1'));
-        $this->assertNull(Ingest::parseDsn('https://cronitor.link/1'));
-        $this->assertNull(Ingest::parseDsn('https://:onlysecret@cronitor.link/1'));
+        $this->withEnv(['CRONITOR_DSN' => 'https://env_key@cronitor.link/1', 'CRONITOR_INGEST_KEY' => null], function () {
+            $recorded = new \ArrayObject();
+
+            $client = new Client(null, ['dsn' => 'https://ing_abc123@cronitor.link/1']);
+            $client->setTransport($this->recorderTransport($recorded));
+            $this->assertNull($client->captureMessage('dsn option and CRONITOR_DSN are not read'));
+
+            $client = new Client(null, ['ingestKey' => 'https://ing_abc123@cronitor.link/1']);
+            $client->setTransport($this->recorderTransport($recorded));
+            $this->assertNull($client->captureMessage('a DSN is not an ingest key'));
+
+            $this->assertCount(0, $recorded);
+        });
     }
 
     public function testGzippedEnvelopeHeadersAndNoApiKeyFallback()
     {
-        list($client, $recorded) = $this->makeRecorderClient('https://ing_abc123:ignored@cronitor.link/1/');
+        list($client, $recorded) = $this->makeRecorderClient();
 
         $eventId = $client->captureMessage('hello world');
         $this->assertNotNull($eventId);
@@ -132,11 +129,11 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame('application/json', $decoded['itemHeader']['content_type']);
         $this->assertSame(strlen($decoded['payloadRaw']), $decoded['itemHeader']['length']);
 
-        list($noDsnClient, $noDsnRecorded) = $this->makeRecorderClient(null);
-        $this->assertNull($noDsnClient->captureMessage('should not send'));
-        $this->assertNull($noDsnClient->captureException(new \RuntimeException('boom')));
-        $this->assertTrue($noDsnClient->flush());
-        $this->assertCount(0, $noDsnRecorded);
+        list($noKeyClient, $noKeyRecorded) = $this->makeRecorderClient(null);
+        $this->assertNull($noKeyClient->captureMessage('should not send'));
+        $this->assertNull($noKeyClient->captureException(new \RuntimeException('boom')));
+        $this->assertTrue($noKeyClient->flush());
+        $this->assertCount(0, $noKeyRecorded);
     }
 
     public function testCaptureExceptionWithStackFramesAndChain()
@@ -323,7 +320,7 @@ final class ErrorTrackingTest extends TestBase
         $this->assertTrue($client->flush());
         $this->assertCount(1, $recorded);
 
-        list($rejectedClient, $rejectedRecorded) = $this->makeRecorderClient('https://ing_abc123@cronitor.link/1', [], 400);
+        list($rejectedClient, $rejectedRecorded) = $this->makeRecorderClient('ing_abc123', [], 400);
         $this->assertNull($rejectedClient->captureMessage('not accepted'));
         $this->assertNull($rejectedClient->captureException(new \RuntimeException('not accepted')));
         $this->assertCount(2, $rejectedRecorded);
@@ -341,7 +338,7 @@ final class ErrorTrackingTest extends TestBase
             return ['code' => 200, 'headers' => [], 'error' => null];
         });
 
-        $client = new Client('api_key', ['dsn' => 'https://ing_abc@cronitor.link/1']);
+        $client = new Client('api_key', ['ingestKey' => 'ing_abc']);
         $client->setTransport($transport);
 
         $this->assertNull($client->captureMessage('fails'));
@@ -363,13 +360,13 @@ final class ErrorTrackingTest extends TestBase
 
     public function testServerErrorPausesAndRateLimitPausesForTheTimeTheServerGives()
     {
-        list($client, $recorded) = $this->makeRecorderClient('https://ing_abc123@cronitor.link/1', [], 503);
+        list($client, $recorded) = $this->makeRecorderClient('ing_abc123', [], 503);
         $this->assertNull($client->captureMessage('server error'));
         $this->assertNull($client->captureMessage('skipped'));
         $this->assertCount(1, $recorded);
 
         list($limited, $limitedRecorded) = $this->makeRecorderClient(
-            'https://ing_abc123@cronitor.link/1',
+            'ing_abc123',
             [],
             429,
             ['X-Sentry-Rate-Limits' => '7::key', 'Retry-After' => '600']
@@ -737,26 +734,6 @@ PHP;
         $this->assertIsString($secondPayload->extra->raw);
     }
 
-    private function withClearedEnv(array $names, callable $fn)
-    {
-        $saved = [];
-        foreach ($names as $name) {
-            $saved[$name] = getenv($name);
-            putenv($name);
-        }
-        try {
-            return $fn();
-        } finally {
-            foreach ($saved as $name => $value) {
-                if ($value === false) {
-                    putenv($name);
-                } else {
-                    putenv($name . '=' . $value);
-                }
-            }
-        }
-    }
-
     private function withEnv(array $vars, callable $fn)
     {
         $saved = [];
@@ -798,45 +775,17 @@ PHP;
         });
     }
 
-    public function testDsnOnlyCaptureWithoutApiKey()
+    public function testCaptureWithoutApiKey()
     {
-        $this->withClearedEnv(['CRONITOR_API_KEY', 'CRONITOR_DSN'], function () {
+        $this->withEnv(['CRONITOR_API_KEY' => null], function () {
             $recorded = new \ArrayObject();
-            $transport = new Transport(function ($url, $body, $headers, $timeout) use ($recorded) {
-                $recorded->append([
-                    'url' => $url,
-                    'body' => $body,
-                    'headers' => $headers,
-                    'timeout' => $timeout,
-                ]);
-                return ['code' => 200, 'headers' => [], 'error' => null];
-            });
+            $client = new Client(null, ['ingestKey' => 'ing_abc123']);
+            $client->setTransport($this->recorderTransport($recorded));
 
-            $client = new Client(null, [
-                'dsn' => 'https://ing_abc123@cronitor.link/1',
-            ]);
-            $client->setTransport($transport);
-
-            $eventId = $client->captureMessage('dsn only');
-            $this->assertIsString($eventId);
-            $this->assertTrue($client->flush());
-            $this->assertCount(1, $recorded);
+            $this->assertIsString($client->captureMessage('ingest key only'));
             $this->assertSame('https://cronitor.link/e', $recorded[0]['url']);
-
-            $decoded = $this->decodeEnvelope($recorded[0]['body']);
-            $this->assertSame('https://ing_abc123@cronitor.link/1', $decoded['envelopeHeader']['dsn']);
             $this->assertEmpty($client->apiKey);
-        });
-    }
-
-    public function testMonitorPingWithoutApiKeyErrors()
-    {
-        $this->withClearedEnv(['CRONITOR_API_KEY', 'CRONITOR_DSN'], function () {
-            $client = new Client(null, [
-                'dsn' => 'https://ing_abc123@cronitor.link/1',
-            ]);
-            $monitor = $client->monitor('import-orders');
-            $this->assertFalse($monitor->ping(['state' => 'run']));
+            $this->assertFalse($client->monitor('import-orders')->ping(['state' => 'run']));
         });
     }
 }

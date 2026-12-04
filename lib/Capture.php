@@ -33,6 +33,10 @@ class Capture
             if (!($throwable instanceof \Throwable)) {
                 return null;
             }
+            $credentials = self::credentials($client);
+            if ($credentials === null) {
+                return null;
+            }
             $mechanism = isset($options['mechanism']) ? self::safeStr($options['mechanism']) : 'generic';
             $handled = array_key_exists('handled', $options) ? (bool) $options['handled'] : true;
 
@@ -41,7 +45,7 @@ class Capture
                 'values' => self::exceptionValues($throwable, $mechanism, $handled),
             ];
 
-            return $client->getTransport()->submitEvent($event, $client->envelopeCredentials()) ? $event['event_id'] : null;
+            return $client->getTransport()->submitEvent($event, $credentials) ? $event['event_id'] : null;
         } catch (\Throwable $e) {
             \error_log('Cronitor could not capture an exception: ' . $e->getMessage(), 0);
             return null;
@@ -54,17 +58,31 @@ class Capture
             if ($message === null) {
                 return null;
             }
+            $credentials = self::credentials($client);
+            if ($credentials === null) {
+                return null;
+            }
 
             $event = self::baseEvent($client, $options, 'info');
             $event['message'] = [
                 'formatted' => self::truncate(self::safeStr($message), self::MAX_MESSAGE_LENGTH),
             ];
 
-            return $client->getTransport()->submitEvent($event, $client->envelopeCredentials()) ? $event['event_id'] : null;
+            return $client->getTransport()->submitEvent($event, $credentials) ? $event['event_id'] : null;
         } catch (\Throwable $e) {
             \error_log('Cronitor could not capture a message: ' . $e->getMessage(), 0);
             return null;
         }
+    }
+
+    private static function credentials(Client $client)
+    {
+        $credentials = $client->envelopeCredentials();
+        if ($credentials === null) {
+            $key = $client->ingestKey;
+            $client->getTransport()->reportNotConfigured($key !== null && $key !== '' && $key !== false);
+        }
+        return $credentials;
     }
 
     private static function baseEvent(Client $client, array $options, $defaultLevel)

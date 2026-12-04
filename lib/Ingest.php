@@ -14,64 +14,14 @@ class Ingest
     const TRIMMED_FRAMES = 20;
     const EVENT_CONTENT_TYPE = 'application/json';
 
-    public static function parseDsn($dsn)
-    {
-        if (!is_string($dsn)) {
-            return null;
-        }
-        $raw = trim($dsn);
-        if ($raw === '') {
-            return null;
-        }
-
-        $parsed = parse_url($raw);
-        if ($parsed === false) {
-            return null;
-        }
-
-        $scheme = isset($parsed['scheme']) ? strtolower($parsed['scheme']) : '';
-        $host = isset($parsed['host']) ? $parsed['host'] : '';
-        $user = isset($parsed['user']) ? $parsed['user'] : '';
-
-        if (($scheme !== 'http' && $scheme !== 'https') || $host === '' || $user === '') {
-            return null;
-        }
-
-        if (strpos($host, ':') !== false && $host[0] !== '[') {
-            $host = '[' . $host . ']';
-        }
-        $netloc = isset($parsed['port']) ? $host . ':' . $parsed['port'] : $host;
-
-        $path = isset($parsed['path']) ? trim($parsed['path'], '/') : '';
-        $prefix = '';
-        $projectId = '1';
-        if ($path !== '') {
-            $lastSlash = strrpos($path, '/');
-            if ($lastSlash !== false) {
-                $prefix = '/' . substr($path, 0, $lastSlash);
-                $projectId = substr($path, $lastSlash + 1);
-            } else {
-                $projectId = $path;
-            }
-        }
-
-        $url = "{$scheme}://{$netloc}{$prefix}/e";
-        $publicDsn = "{$scheme}://{$user}@{$netloc}{$prefix}/{$projectId}";
-
-        return [
-            'ingestKey' => $user,
-            'url' => $url,
-            'publicDsn' => $publicDsn,
-        ];
-    }
-
     public static function credentialsFromKey($key, $ingestUrl = null)
     {
         if (!is_string($key)) {
             return null;
         }
         $ingestKey = trim($key);
-        if ($ingestKey === '') {
+        // An ingest key is a bare token, never a URL or a DSN.
+        if ($ingestKey === '' || strpbrk($ingestKey, '/@') !== false) {
             return null;
         }
         $raw = is_string($ingestUrl) ? trim($ingestUrl) : '';
