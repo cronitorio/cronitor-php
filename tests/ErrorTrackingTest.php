@@ -850,8 +850,23 @@ PHP;
         list($client, $recorded) = $this->makeRecorderClient();
 
         $warnings = [];
-        set_error_handler(function ($severity, $message) use (&$warnings) {
+        $deprecationTraces = [];
+        set_error_handler(function ($severity, $message) use (&$warnings, &$deprecationTraces) {
             $warnings[] = [$severity, $message];
+            if ($severity === E_DEPRECATED) {
+                $frames = [];
+                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                    $frames[] = sprintf(
+                        '%s:%s %s%s%s',
+                        isset($frame['file']) ? $frame['file'] : '?',
+                        isset($frame['line']) ? $frame['line'] : '?',
+                        isset($frame['class']) ? $frame['class'] : '',
+                        isset($frame['type']) ? $frame['type'] : '',
+                        isset($frame['function']) ? $frame['function'] : '?'
+                    );
+                }
+                $deprecationTraces[] = $message . "\n" . implode("\n", $frames);
+            }
             return true;
         });
 
@@ -861,6 +876,12 @@ PHP;
             ]);
         } finally {
             restore_error_handler();
+        }
+
+        if ($deprecationTraces) {
+            $report = implode("\n---\n", $deprecationTraces);
+            fwrite(STDERR, "DEPRECATION BACKTRACE:\n" . $report . "\n");
+            $this->fail("DEPRECATION BACKTRACE:\n" . $report);
         }
 
         $this->assertSame([], $warnings);
