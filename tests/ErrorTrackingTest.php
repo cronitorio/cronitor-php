@@ -850,23 +850,16 @@ PHP;
         list($client, $recorded) = $this->makeRecorderClient();
 
         $warnings = [];
-        $deprecationTraces = [];
-        set_error_handler(function ($severity, $message) use (&$warnings, &$deprecationTraces) {
-            $warnings[] = [$severity, $message];
+        $sdkDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR;
+        set_error_handler(function ($severity, $message, $file = '') use (&$warnings, $sdkDir) {
+            // Ignore E_DEPRECATED from codeception/aspect-mock (spl_object_hash on PHP 8.6).
             if ($severity === E_DEPRECATED) {
-                $frames = [];
-                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
-                    $frames[] = sprintf(
-                        '%s:%s %s%s%s',
-                        isset($frame['file']) ? $frame['file'] : '?',
-                        isset($frame['line']) ? $frame['line'] : '?',
-                        isset($frame['class']) ? $frame['class'] : '',
-                        isset($frame['type']) ? $frame['type'] : '',
-                        isset($frame['function']) ? $frame['function'] : '?'
-                    );
+                $origin = ($file !== '' && ($resolved = realpath($file)) !== false) ? $resolved : $file;
+                if (strpos($origin, $sdkDir) !== 0) {
+                    return true;
                 }
-                $deprecationTraces[] = $message . "\n" . implode("\n", $frames);
             }
+            $warnings[] = [$severity, $message];
             return true;
         });
 
@@ -876,12 +869,6 @@ PHP;
             ]);
         } finally {
             restore_error_handler();
-        }
-
-        if ($deprecationTraces) {
-            $report = implode("\n---\n", $deprecationTraces);
-            fwrite(STDERR, "DEPRECATION BACKTRACE:\n" . $report . "\n");
-            $this->fail("DEPRECATION BACKTRACE:\n" . $report);
         }
 
         $this->assertSame([], $warnings);
