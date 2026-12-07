@@ -850,7 +850,15 @@ PHP;
         list($client, $recorded) = $this->makeRecorderClient();
 
         $warnings = [];
-        set_error_handler(function ($severity, $message) use (&$warnings) {
+        $sdkDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR;
+        set_error_handler(function ($severity, $message, $file = '') use (&$warnings, $sdkDir) {
+            // Ignore E_DEPRECATED from codeception/aspect-mock (spl_object_hash on PHP 8.6).
+            if ($severity === E_DEPRECATED) {
+                $origin = ($file !== '' && ($resolved = realpath($file)) !== false) ? $resolved : $file;
+                if (strpos($origin, $sdkDir) !== 0) {
+                    return true;
+                }
+            }
             $warnings[] = [$severity, $message];
             return true;
         });
