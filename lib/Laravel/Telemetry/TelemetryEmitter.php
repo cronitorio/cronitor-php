@@ -272,7 +272,7 @@ class TelemetryEmitter
             return filter_var($configured, FILTER_VALIDATE_BOOLEAN);
         }
 
-        return class_exists('Composer\\InstalledVersions', false)
+        return class_exists(\Composer\InstalledVersions::class)
             && \Composer\InstalledVersions::isInstalled('cronitor/laravel');
     }
 
