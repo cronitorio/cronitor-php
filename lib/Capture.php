@@ -765,7 +765,7 @@ class Capture
     {
         $absPath = ($file !== null && $file !== '') ? $file : '[internal]';
         $context = self::sourceContext($absPath, $lineno);
-        $normalizedFunction = self::normalizeFunction($function, $client->projectRoot);
+        $normalizedFunction = self::normalizeFunction($function);
 
         $frame = [
             'filename' => self::displayFilename($absPath, $client->projectRoot),
@@ -776,7 +776,7 @@ class Capture
             'context_line' => $context['context_line'],
             'pre_context' => $context['pre_context'],
             'post_context' => $context['post_context'],
-            'in_app' => self::isInApp($absPath, $normalizedFunction),
+            'in_app' => self::isInApp($absPath, $function),
         ];
 
         if ($client->captureFrameVars && $traceEntry !== null) {
@@ -953,54 +953,37 @@ class Capture
         return '<' . $type . '>';
     }
 
-    private static function normalizeFunction($function, $projectRoot = null)
+    /**
+     * The function name of a frame as it is sent.
+     *
+     * PHP's own names for closures and anonymous classes carry a path and a line
+     * ("{closure:/srv/app/a.php:12}", "class@anonymous\0/srv/app/a.php:8$0") and differ between PHP versions
+     * ("App\{closure}" before 8.4). The server groups by function name, so an unrelated edit, a deploy
+     * to another path or a PHP upgrade would open a new group. Every closure is sent as "{closure}" and
+     * every anonymous class as "Parent@anonymous"; the file and the line stay in the frame itself.
+     */
+    private static function normalizeFunction($function)
     {
-        if (!is_string($function) || strpos($function, '{closure:') === false) {
+        if (!is_string($function) || $function === '') {
             return $function;
         }
-
-        return preg_replace_callback(
-            '/\{closure:([^{}]+)\}/',
-            function ($matches) use ($projectRoot) {
-                return '{closure:' . self::normalizeClosureTarget($matches[1], $projectRoot) . '}';
-            },
-            $function
-        );
-    }
-
-    private static function normalizeClosureTarget($target, $projectRoot = null)
-    {
-        if (preg_match('/^(.*):(\d+)$/', $target, $parts) !== 1) {
-            return $target;
+        $normalized = $function;
+        if (strpos($normalized, "\0") !== false) {
+            $normalized = preg_replace('/@anonymous\x00.*?\$[0-9a-f]+/s', '@anonymous', $normalized);
+            $normalized = is_string($normalized) ? str_replace("\0", '', $normalized) : $function;
         }
-        $path = $parts[1];
-        $line = $parts[2];
-
-        if ($path === '' || substr($path, -1) === ')') {
-            return $target;
+        if (strpos($normalized, '{closure') !== false) {
+            // "{closure:...}" (PHP 8.4+), which can contain another closure name.
+            $collapsed = preg_replace('/\{closure:(?:[^{}]++|(?R))*\}/', '{closure}', $normalized);
+            // "App\{closure}" (PHP 8.3 and older).
+            $collapsed = is_string($collapsed)
+                ? preg_replace('/(?:[A-Za-z_\x80-\xff][\w\x80-\xff]*\\\\)+(?=\{closure\})/', '', $collapsed)
+                : null;
+            if (is_string($collapsed)) {
+                $normalized = $collapsed;
+            }
         }
-
-        $isAbsolute = $path[0] === '/'
-            || $path[0] === '\\'
-            || strpos($path, 'phar://') === 0
-            || preg_match('/^[A-Za-z]:[\/\\\\]/', $path) === 1;
-        if (!$isAbsolute) {
-            return $target;
-        }
-
-        $relative = self::displayFilename($path, $projectRoot);
-        $stillAbsolute = $relative === ''
-            || $relative[0] === '/'
-            || $relative[0] === '\\'
-            || strpos($relative, 'phar://') === 0
-            || preg_match('/^[A-Za-z]:[\/\\\\]/', $relative) === 1;
-        if ($stillAbsolute) {
-            $normalized = str_replace('\\', '/', $path);
-            $slashPos = strrpos($normalized, '/');
-            $relative = $slashPos !== false ? substr($normalized, $slashPos + 1) : $normalized;
-        }
-
-        return $relative . ':' . $line;
+        return $normalized;
     }
 
     private static function formatFunction(array $frame)
