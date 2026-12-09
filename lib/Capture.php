@@ -416,7 +416,9 @@ class Capture
             if (array_key_exists($key, $eventTags) || count($eventTags) >= self::MAX_TAGS) {
                 continue;
             }
-            $eventTags[$key] = self::truncate(self::safeStr($pair[1]), self::MAX_TAG_VALUE_LENGTH);
+            $eventTags[$key] = RequestData::isSensitiveKey($key)
+                ? '[Filtered]'
+                : self::truncate(self::safeStr($pair[1]), self::MAX_TAG_VALUE_LENGTH);
         }
 
         $extra = $scope->getExtra();
@@ -446,6 +448,7 @@ class Capture
                 }
             }
         }
+        $contexts = RequestData::scrubExtra($contexts);
 
         $event = [
             'event_id' => bin2hex(random_bytes(16)),

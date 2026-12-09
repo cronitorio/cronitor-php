@@ -88,4 +88,39 @@ final class ScrubTest extends TestBase
         $this->assertSame(['password' => '[Filtered]'], $crumbs[1]['data']);
         $this->assertStringNotContainsString('SECRET', $this->raw);
     }
+
+    public function testContextsAreScrubbed()
+    {
+        $event = $this->captureWith(function (Client $client) {
+            $client->setContext('payment', ['card_number' => 'CTX-CARD-4111', 'api_key' => 'CTX-KEY', 'amount' => 12]);
+            $client->setContext('order', ['id' => 99, 'gateway' => (object) ['secret' => 'CTX-OBJ-SECRET', 'name' => 'acme']]);
+        }, ['contexts' => ['checkout' => ['session_token' => 'CTX-OPTION-SECRET', 'step' => 2]]]);
+
+        $contexts = $event['contexts'];
+        $this->assertSame(['card_number' => '[Filtered]', 'api_key' => '[Filtered]', 'amount' => 12], $contexts['payment']);
+        $this->assertSame(['id' => 99, 'gateway' => ['secret' => '[Filtered]', 'name' => 'acme']], $contexts['order']);
+        $this->assertSame(['session_token' => '[Filtered]', 'step' => 2], $contexts['checkout']);
+        $this->assertSame('php', $contexts['runtime']['name']);
+        $this->assertArrayHasKey('os', $contexts);
+        foreach (['CTX-CARD-4111', 'CTX-KEY', 'CTX-OBJ-SECRET', 'CTX-OPTION-SECRET'] as $secret) {
+            $this->assertStringNotContainsString($secret, $this->raw);
+        }
+    }
+
+    public function testTagsWithSensitiveNamesAreFiltered()
+    {
+        $event = $this->captureWith(function (Client $client) {
+            $client->setTag('api_key', 'TAG-SECRET');
+            $client->setTag('region', 'us-east-1');
+        }, ['tags' => ['auth_token' => 'TAG-OPTION-SECRET', 'tier' => 'gold'], 'monitor' => 'nightly', 'series' => 's-1']);
+
+        $this->assertSame('[Filtered]', $event['tags']['api_key']);
+        $this->assertSame('[Filtered]', $event['tags']['auth_token']);
+        $this->assertSame('us-east-1', $event['tags']['region']);
+        $this->assertSame('gold', $event['tags']['tier']);
+        $this->assertSame('nightly', $event['tags']['cronitor.monitor']);
+        $this->assertSame('s-1', $event['tags']['cronitor.series']);
+        $this->assertStringNotContainsString('TAG-SECRET', $this->raw);
+        $this->assertStringNotContainsString('TAG-OPTION-SECRET', $this->raw);
+    }
 }
