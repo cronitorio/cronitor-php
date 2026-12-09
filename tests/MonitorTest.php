@@ -185,6 +185,27 @@ final class MonitorTest extends TestBase
         $this->assertTrue((new \ReflectionProperty(\Cronitor\Monitor::class, 'data'))->isPublic());
     }
 
+    public function testAFailedPingBacksOffForWholeSeconds()
+    {
+        // sleep() takes an int: a float with a fractional part is a deprecation on PHP 8.1+, which an
+        // errors-to-exceptions handler turned into an exception thrown out of ping().
+        $slept = [];
+        test::func('Cronitor', 'sleep', function ($seconds) use (&$slept) {
+            $slept[] = $seconds;
+            return 0;
+        });
+        test::double('Cronitor\HttpClient', ['get' => function () {
+            throw new \Exception('connection refused');
+        }]);
+
+        $this->monitor->ping(['state' => 'run']);
+
+        $this->assertCount(\Cronitor\Monitor::PING_RETRY_THRESHOLD, $slept);
+        foreach ($slept as $seconds) {
+            $this->assertIsInt($seconds);
+        }
+    }
+
     public function testOk()
     {
         $mockResponse = [

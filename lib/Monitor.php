@@ -125,7 +125,7 @@ class Monitor
             }
 
             // apply a backoff before sending the next ping
-            sleep($this->calculateSleep($retryCount));
+            sleep((int) $this->calculateSleep($retryCount));
             $this->ping(array_merge($params, ['retryCount' => $retryCount + 1]));
         }
     }
