@@ -410,7 +410,6 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame(1, $attempts);
 
         $pausedUntil = new \ReflectionProperty(Transport::class, 'pausedUntil');
-        $pausedUntil->setAccessible(true);
         $this->assertEqualsWithDelta(microtime(true) + 30.0, $pausedUntil->getValue($transport), 1.0);
 
         $pausedUntil->setValue($transport, microtime(true) - 1.0);
@@ -440,7 +439,6 @@ final class ErrorTrackingTest extends TestBase
         $client = new Client(null, ['ingestKey' => 'ing_abc123']);
         $client->setTransport($transport);
         $pausedUntil = new \ReflectionProperty(Transport::class, 'pausedUntil');
-        $pausedUntil->setAccessible(true);
 
         $log = $this->logged(function () use ($client, $transport, $pausedUntil) {
             for ($i = 0; $i < 6; $i++) {
@@ -486,7 +484,6 @@ final class ErrorTrackingTest extends TestBase
         $this->assertCount(1, $limitedRecorded);
 
         $until = new \ReflectionProperty(Transport::class, 'rateLimitedUntil');
-        $until->setAccessible(true);
         $this->assertEqualsWithDelta(microtime(true) + 7.0, $until->getValue($limited->getTransport()), 1.0);
     }
 

@@ -180,7 +180,6 @@ final class MonitorTest extends TestBase
         ];
 
         $method = new \ReflectionMethod('\Cronitor\Monitor', 'cleanMetrics');
-        $method->setAccessible(true);
 
         $cleanMetricsResult = $method->invokeArgs($this->monitor, [$metrics]);
 
