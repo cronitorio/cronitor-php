@@ -228,6 +228,13 @@ class Transport
 
     private function httpSend($url, $data, array $headers, $timeout)
     {
+        return HttpClient::withoutDeprecations(function () use ($url, $data, $headers, $timeout) {
+            return $this->curlSend($url, $data, $headers, $timeout);
+        });
+    }
+
+    private function curlSend($url, $data, array $headers, $timeout)
+    {
         $formattedHeaders = [];
         foreach ($headers as $key => $value) {
             $formattedHeaders[] = "$key: $value";
@@ -259,7 +266,10 @@ class Transport
         if ($content === false) {
             $error = curl_error($ch);
         }
-        curl_close($ch);
+        if (PHP_VERSION_ID < 80000) {
+            // A no-op since PHP 8.0 and deprecated since PHP 8.5.
+            curl_close($ch);
+        }
 
         return [
             'code' => $code,

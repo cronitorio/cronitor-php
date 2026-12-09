@@ -131,6 +131,8 @@ Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 
 
 Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by default). Redirects are not followed. After a failed send (connection error, timeout, redirect or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. The first failed send is logged with `error_log`; later failures are silent until a send succeeds. A rejected ingest key (HTTP 401 or 403) is reported once. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
 
+A PHP deprecation notice raised inside one of the SDK's own HTTP requests (events, pings and API calls) is not passed to your error handler, so a handler that turns PHP errors into exceptions cannot make a capture or a ping fail or be sent twice. The first such notice is logged with `error_log`.
+
 ### Scope, Breadcrumbs, and Event Processors
 
 Attach shared context to the client's current `Cronitor\Scope`, or isolate changes to a single call with `withScope`:
