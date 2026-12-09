@@ -23,6 +23,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Response;
 use Illuminate\Queue\Events\JobFailed;
+use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Support\Facades\Event;
@@ -104,6 +105,15 @@ class LaravelIntegrationTest extends TestCase
         $this->assertCount(4, $this->sent);
         $this->assertSame('warning', $this->decodeEvent($this->sent[2]['body'])['level']);
         $this->assertSame('fatal', $this->decodeEvent($this->sent[3]['body'])['level']);
+
+        // Process-wide dedupe across independent Client instances and the handler.
+        $standaloneClient = new Client(null, ['ingestKey' => 'ing_other_client']);
+        $this->attachRecorderTransport($standaloneClient);
+        $sharedException = new RuntimeException('captured once across clients');
+        $this->assertNotNull($standaloneClient->captureException($sharedException));
+        $this->assertNull($this->app->make(Client::class)->captureException($sharedException));
+        $handler->report($sharedException);
+        $this->assertCount(5, $this->sent);
     }
 
     public function testFailedQueueJobAndScheduledTaskProduceSingleEventWithContext(): void
@@ -117,9 +127,16 @@ class LaravelIntegrationTest extends TestCase
         $queueException = new RuntimeException('stripe unavailable');
         $handler = $this->app->make(ExceptionHandler::class);
 
+        $client = $this->app->make(Client::class);
+        $client->addBreadcrumb(['category' => 'request', 'message' => 'before job']);
+
         Event::dispatch(new JobProcessing('redis', $job));
+        $client->setTag('tenant', 'tenant-A');
+        $client->setUser(['id' => 'job-user-A']);
+        $client->setContext('order', ['id' => 'A-1']);
         Event::dispatch(new JobFailed('redis', $job, $queueException));
         $handler->report($queueException);
+        $this->assertNull($client->captureException($queueException));
         Event::dispatch(new Looping('redis', 'billing'));
 
         $this->assertCount(1, $this->sent);
@@ -127,6 +144,7 @@ class LaravelIntegrationTest extends TestCase
         $queueEvent = $this->decodeEvent($this->sent[0]['body']);
         $this->assertSame('app-jobs-charge-invoice', $queueEvent['tags']['cronitor.monitor']);
         $this->assertNotEmpty($queueEvent['tags']['cronitor.series']);
+        $this->assertSame('tenant-A', $queueEvent['tags']['tenant']);
         $this->assertFalse($queueEvent['exception']['values'][0]['mechanism']['handled']);
         $this->assertSame([
             'job' => 'App\\Jobs\\ChargeInvoice',
@@ -144,10 +162,26 @@ class LaravelIntegrationTest extends TestCase
         $this->assertSame('Processing App\\Jobs\\ChargeInvoice', $queueCrumbs[0]['message']);
         $this->assertSame(['queue' => 'billing', 'connection' => 'redis', 'attempts' => 3], $queueCrumbs[0]['data']);
 
-        // Scope was cleared on Looping.
-        $scope = $this->app->make(Client::class)->getScope();
+        // Job scope popped on JobFailed: job tags/user/context did not leak and enclosing breadcrumb survived.
+        $scope = $client->getScope();
         $this->assertArrayNotHasKey('cronitor.monitor', $scope->getTags());
+        $this->assertArrayNotHasKey('tenant', $scope->getTags());
+        $this->assertNull($scope->getUser());
         $this->assertArrayNotHasKey('queue', $scope->getContexts());
+        $this->assertArrayNotHasKey('order', $scope->getContexts());
+        $crumbMessages = array_column($scope->getBreadcrumbs(), 'message');
+        $this->assertContains('before job', $crumbMessages);
+        $this->assertNotContains('Processing App\\Jobs\\ChargeInvoice', $crumbMessages);
+
+        // A successful job also pops its scope without leaking tags or erasing enclosing breadcrumbs.
+        Event::dispatch(new JobProcessing('sync', $job));
+        $client->setTag('tenant', 'tenant-B');
+        $client->addBreadcrumb(['category' => 'job', 'message' => 'inside sync job']);
+        Event::dispatch(new JobProcessed('sync', $job));
+        $this->assertArrayNotHasKey('tenant', $client->getScope()->getTags());
+        $afterSyncCrumbs = array_column($client->getScope()->getBreadcrumbs(), 'message');
+        $this->assertContains('before job', $afterSyncCrumbs);
+        $this->assertNotContains('inside sync job', $afterSyncCrumbs);
 
         // Scheduled task failure + handler report also produces a single event with schedule context.
         $mutex = $this->createStub(EventMutex::class);

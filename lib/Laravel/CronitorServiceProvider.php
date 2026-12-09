@@ -19,14 +19,18 @@ use Throwable;
 
 class CronitorServiceProvider extends ServiceProvider
 {
-    public function register(): void
+    public function register()
     {
+        if (!$this->isSupportedRuntime()) {
+            return;
+        }
+
         $this->mergeConfigFrom(__DIR__ . '/../../config/cronitor.php', 'cronitor');
 
         $this->app->singleton(TelemetryEmitter::class, function ($app) {
             $logger = $app->bound('log') ? $app->make('log') : null;
 
-            return new TelemetryEmitter($app['config'], $logger);
+            return new TelemetryEmitter($app['config'], $logger, null, $app);
         });
 
         $this->app->singleton(Client::class, function ($app) {
@@ -74,8 +78,12 @@ class CronitorServiceProvider extends ServiceProvider
         $this->registerLogDriver();
     }
 
-    public function boot(): void
+    public function boot()
     {
+        if (!$this->isSupportedRuntime()) {
+            return;
+        }
+
         if (function_exists('config_path')) {
             $this->publishes([
                 __DIR__ . '/../../config/cronitor.php' => config_path('cronitor.php'),
@@ -98,8 +106,8 @@ class CronitorServiceProvider extends ServiceProvider
         /** @var LaravelEventSubscriber $eventSubscriber */
         $eventSubscriber = $this->app->make(LaravelEventSubscriber::class);
 
-        $telemetry->addClientInitializer(function (Client $client) use ($eventSubscriber): void {
-            $eventSubscriber->attachUserEventProcessor($client);
+        $telemetry->addClientInitializer(function (Client $client) use ($eventSubscriber) {
+            $eventSubscriber->attachEventProcessors($client);
         });
 
         /** @var Dispatcher $events */
@@ -109,7 +117,7 @@ class CronitorServiceProvider extends ServiceProvider
         $events->subscribe($eventSubscriber);
 
         if (!$this->app->bound('octane') && method_exists($this->app, 'terminating')) {
-            $this->app->terminating(function () use ($eventSubscriber): void {
+            $this->app->terminating(function () use ($eventSubscriber) {
                 $eventSubscriber->resetRequestScope();
             });
         }
@@ -119,9 +127,53 @@ class CronitorServiceProvider extends ServiceProvider
         }
     }
 
-    private function registerLogDriver(): void
+    private function isSupportedRuntime()
     {
-        $extend = function ($log): void {
+        if (PHP_VERSION_ID < 80100) {
+            return false;
+        }
+
+        $version = $this->laravelVersion();
+        if ($version === null) {
+            return false;
+        }
+
+        if (preg_match('/^(\d+)\./', $version, $matches) !== 1) {
+            return false;
+        }
+
+        return (int) $matches[1] >= 10;
+    }
+
+    private function laravelVersion()
+    {
+        if (
+            class_exists('Illuminate\\Foundation\\Application', false)
+            && defined('Illuminate\\Foundation\\Application::VERSION')
+        ) {
+            $version = \Illuminate\Foundation\Application::VERSION;
+            if (is_string($version) && $version !== '') {
+                return $version;
+            }
+        }
+
+        if (is_object($this->app) && method_exists($this->app, 'version')) {
+            try {
+                $version = $this->app->version();
+                if (is_string($version) && $version !== '') {
+                    return $version;
+                }
+            } catch (Throwable $e) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private function registerLogDriver()
+    {
+        $extend = function ($log) {
             try {
                 if (is_object($log) && method_exists($log, 'extend')) {
                     $log->extend('cronitor', function ($app, array $config) {
@@ -140,9 +192,9 @@ class CronitorServiceProvider extends ServiceProvider
         }
     }
 
-    private function registerExceptionHandlerHook(TelemetryEmitter $telemetry): void
+    private function registerExceptionHandlerHook($telemetry)
     {
-        $attach = function ($handler) use ($telemetry): void {
+        $attach = function ($handler) use ($telemetry) {
             try {
                 if (is_object($handler)) {
                     $this->app->make(ExceptionReporter::class)->attachToHandler($handler);
@@ -159,14 +211,14 @@ class CronitorServiceProvider extends ServiceProvider
         }
     }
 
-    private function logBootstrapError(string $message): void
+    private function logBootstrapError($message)
     {
         if ($this->app->bound(TelemetryEmitter::class)) {
             try {
                 $this->app->make(TelemetryEmitter::class)->logInternalError($message);
 
                 return;
-            } catch (Throwable) {
+            } catch (Throwable $e) {
                 // fall through
             }
         }

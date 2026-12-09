@@ -6,6 +6,9 @@ use Cronitor\Capture;
 use Cronitor\Client;
 use Cronitor\Laravel\Telemetry\TelemetryEmitter;
 use Cronitor\RequestData;
+use Illuminate\Auth\Events\Authenticated;
+use Illuminate\Auth\Events\Login;
+use Illuminate\Auth\Events\Logout;
 use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\Events\KeyForgotten;
@@ -17,6 +20,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Routing\Events\RouteMatched;
 use Throwable;
 
@@ -24,6 +28,10 @@ class LaravelEventSubscriber
 {
     /** @var array<int, string> */
     private array $commandStack = [];
+    private ?object $authenticatedUser = null;
+    private ?string $authenticatedGuard = null;
+    private ?object $currentRequest = null;
+    private ?Container $currentSandbox = null;
 
     public function __construct(
         private Container $app,
@@ -40,6 +48,30 @@ class LaravelEventSubscriber
 
         if (class_exists('Laravel\\Octane\\Events\\RequestReceived')) {
             $events->listen('Laravel\\Octane\\Events\\RequestReceived', [$this, 'handleOctaneRequestReceived']);
+        }
+
+        if (class_exists('Laravel\\Octane\\Events\\TaskReceived')) {
+            $events->listen('Laravel\\Octane\\Events\\TaskReceived', [$this, 'handleOctaneContextReset']);
+        }
+
+        if (class_exists('Laravel\\Octane\\Events\\TickReceived')) {
+            $events->listen('Laravel\\Octane\\Events\\TickReceived', [$this, 'handleOctaneContextReset']);
+        }
+
+        if (class_exists(Authenticated::class)) {
+            $events->listen(Authenticated::class, [$this, 'handleAuthenticated']);
+        }
+
+        if (class_exists(Login::class)) {
+            $events->listen(Login::class, [$this, 'handleAuthenticated']);
+        }
+
+        if (class_exists(Logout::class)) {
+            $events->listen(Logout::class, [$this, 'handleLogout']);
+        }
+
+        if (class_exists(Looping::class)) {
+            $events->listen(Looping::class, [$this, 'handleWorkerLooping']);
         }
 
         if ((bool) $this->config->get('cronitor.breadcrumbs.sql', true) && class_exists(QueryExecuted::class)) {
@@ -74,37 +106,85 @@ class LaravelEventSubscriber
         }
     }
 
-    public function attachUserEventProcessor(Client $client): void
+    public function attachEventProcessors(Client $client): void
     {
         try {
             $client->getScope()->addEventProcessor(function (array $event) use ($client): array {
                 try {
-                    $userData = $this->resolveAuthenticatedUser($client);
-                    if (empty($userData)) {
-                        return $event;
+                    if (!isset($event['request']) || !is_array($event['request']) || empty($event['request'])) {
+                        $requestData = $this->buildCurrentRequestData($client);
+                        if ($requestData !== null) {
+                            $event['request'] = $requestData;
+                        }
                     }
 
                     $existing = isset($event['user']) && is_array($event['user']) ? $event['user'] : [];
+                    $scopeUser = $client->getScope()->getUser();
+                    $hasExplicitIp = is_array($scopeUser)
+                        && isset($scopeUser['ip_address'])
+                        && $scopeUser['ip_address'] !== '';
+
+                    $userData = $this->resolveAuthenticatedUser($client);
+
+                    if ($client->sendDefaultPii && !$hasExplicitIp) {
+                        $requestIp = $this->extractRequestIp();
+                        if ($requestIp !== null && $requestIp !== '') {
+                            $serverRemoteAddr = isset($_SERVER['REMOTE_ADDR']) && is_string($_SERVER['REMOTE_ADDR'])
+                                ? $_SERVER['REMOTE_ADDR']
+                                : null;
+                            if (
+                                isset($existing['ip_address'])
+                                && $serverRemoteAddr !== null
+                                && $existing['ip_address'] === $serverRemoteAddr
+                            ) {
+                                $existing['ip_address'] = $requestIp;
+                            }
+                        }
+                    }
+
+                    if (empty($userData)) {
+                        if (!empty($existing)) {
+                            $event['user'] = $existing;
+                        }
+
+                        return $event;
+                    }
+
                     $event['user'] = array_merge($userData, $existing);
                 } catch (Throwable $e) {
-                    $this->telemetry->logInternalError('Cronitor user processor failed: ' . $e->getMessage());
+                    $this->telemetry->logInternalError('Cronitor event processor failed: ' . $e->getMessage());
                 }
 
                 return $event;
             });
         } catch (Throwable $e) {
-            $this->telemetry->logInternalError('Cronitor could not attach user processor: ' . $e->getMessage());
+            $this->telemetry->logInternalError('Cronitor could not attach event processor: ' . $e->getMessage());
         }
+    }
+
+    public function attachUserEventProcessor(Client $client): void
+    {
+        $this->attachEventProcessors($client);
     }
 
     public function resetRequestScope(): void
     {
+        $this->authenticatedUser = null;
+        $this->authenticatedGuard = null;
+        $this->currentRequest = null;
+        $this->currentSandbox = null;
+
         if (!$this->telemetry->hasClient()) {
             return;
         }
 
         try {
-            $scope = $this->telemetry->client()->getScope();
+            $client = $this->telemetry->client();
+            while ($client->popScope() !== null) {
+                // unwind to base scope
+            }
+
+            $scope = $client->getScope();
             $processors = $scope->getEventProcessors();
             $scope->clear();
             foreach ($processors as $processor) {
@@ -118,6 +198,62 @@ class LaravelEventSubscriber
     public function handleOctaneRequestReceived(object $event): void
     {
         $this->resetRequestScope();
+
+        if (property_exists($event, 'sandbox') && $event->sandbox instanceof Container) {
+            $this->currentSandbox = $event->sandbox;
+        }
+
+        if (property_exists($event, 'request') && is_object($event->request)) {
+            $this->currentRequest = $event->request;
+        }
+    }
+
+    public function handleOctaneContextReset(object $event): void
+    {
+        $this->resetRequestScope();
+    }
+
+    public function handleAuthenticated(object $event): void
+    {
+        try {
+            if (property_exists($event, 'user') && is_object($event->user)) {
+                $this->authenticatedUser = $event->user;
+                $this->authenticatedGuard = property_exists($event, 'guard') && is_string($event->guard)
+                    ? $event->guard
+                    : null;
+            }
+        } catch (Throwable $e) {
+            $this->telemetry->logInternalError('Cronitor auth listener failed: ' . $e->getMessage());
+        }
+    }
+
+    public function handleLogout(object $event): void
+    {
+        try {
+            if ($this->authenticatedUser === null) {
+                return;
+            }
+
+            $guard = property_exists($event, 'guard') && is_string($event->guard) ? $event->guard : null;
+            $user = property_exists($event, 'user') && is_object($event->user) ? $event->user : null;
+
+            if (
+                ($guard !== null && $guard === $this->authenticatedGuard)
+                || ($user !== null && $user === $this->authenticatedUser)
+                || ($guard === null && $user === null)
+            ) {
+                $this->authenticatedUser = null;
+                $this->authenticatedGuard = null;
+            }
+        } catch (Throwable $e) {
+            $this->telemetry->logInternalError('Cronitor logout listener failed: ' . $e->getMessage());
+        }
+    }
+
+    public function handleWorkerLooping(object $event): void
+    {
+        $this->authenticatedUser = null;
+        $this->authenticatedGuard = null;
     }
 
     public function handleRouteMatched(RouteMatched $event): void
@@ -157,44 +293,57 @@ class LaravelEventSubscriber
             }
 
             if (is_object($request)) {
-                $method = method_exists($request, 'getMethod') ? (string) $request->getMethod() : 'GET';
-                $url = method_exists($request, 'url') ? (string) $request->url() : '';
-                $queryString = method_exists($request, 'getQueryString')
-                    ? (string) ($request->getQueryString() ?? '')
-                    : '';
-                $headers = isset($request->headers) && is_object($request->headers) && method_exists($request->headers, 'all')
-                    ? $request->headers->all()
-                    : [];
-
-                $sendDefaultPii = (bool) $client->sendDefaultPii;
-                $options = [
-                    'sendDefaultPii' => $sendDefaultPii,
-                    'cookies' => isset($request->cookies) && is_object($request->cookies) && method_exists($request->cookies, 'all')
-                        ? $request->cookies->all()
-                        : [],
-                ];
-
-                if ($sendDefaultPii) {
-                    if (method_exists($request, 'all')) {
-                        $input = $request->all();
-                        if (is_array($input) && !empty($input)) {
-                            $options['data'] = $input;
-                        }
-                    }
-
-                    if (method_exists($request, 'ip')) {
-                        $ip = $request->ip();
-                        if (is_string($ip) && $ip !== '') {
-                            $options['env'] = ['REMOTE_ADDR' => $ip];
-                        }
-                    }
-                }
-
-                $scope->setRequest(RequestData::build($method, $url, $queryString, $headers, $options));
+                $this->currentRequest = $request;
+                $scope->setRequest($this->buildRequestData($request, (bool) $client->sendDefaultPii));
             }
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor route listener failed: ' . $e->getMessage());
         }
+    }
+
+    public function buildCurrentRequestData(Client $client): ?array
+    {
+        $request = $this->resolveCurrentHttpRequest();
+        if ($request === null) {
+            return null;
+        }
+
+        return $this->buildRequestData($request, (bool) $client->sendDefaultPii);
+    }
+
+    public function buildRequestData(object $request, bool $sendDefaultPii): array
+    {
+        $method = method_exists($request, 'getMethod') ? (string) $request->getMethod() : 'GET';
+        $url = method_exists($request, 'url') ? (string) $request->url() : '';
+        $queryString = method_exists($request, 'getQueryString')
+            ? (string) ($request->getQueryString() ?? '')
+            : '';
+        $headers = isset($request->headers) && is_object($request->headers) && method_exists($request->headers, 'all')
+            ? $request->headers->all()
+            : [];
+
+        $options = [
+            'sendDefaultPii' => $sendDefaultPii,
+            'cookies' => isset($request->cookies) && is_object($request->cookies) && method_exists($request->cookies, 'all')
+                ? $request->cookies->all()
+                : [],
+        ];
+
+        if ($sendDefaultPii) {
+            $body = $this->extractRequestBody($request);
+            if ($body !== null && $body !== '' && $body !== []) {
+                $options['data'] = $body;
+            }
+
+            if (method_exists($request, 'ip')) {
+                $ip = $request->ip();
+                if (is_string($ip) && $ip !== '') {
+                    $options['env'] = ['REMOTE_ADDR' => $ip];
+                }
+            }
+        }
+
+        return RequestData::build($method, $url, $queryString, $headers, $options);
     }
 
     public function handleQueryExecuted(QueryExecuted $event): void
@@ -375,31 +524,59 @@ class LaravelEventSubscriber
         }
     }
 
+    private function extractRequestBody(object $request): mixed
+    {
+        if (isset($request->request) && is_object($request->request) && method_exists($request->request, 'all')) {
+            $post = $request->request->all();
+            if (is_array($post) && !empty($post)) {
+                return $post;
+            }
+        }
+
+        if (method_exists($request, 'getContent')) {
+            $raw = $request->getContent();
+            if (is_string($raw) && $raw !== '') {
+                return $raw;
+            }
+        }
+
+        if (method_exists($request, 'isJson') && $request->isJson() && method_exists($request, 'json')) {
+            $json = $request->json();
+            if (is_object($json) && method_exists($json, 'all')) {
+                $data = $json->all();
+                if (is_array($data) && !empty($data)) {
+                    return $data;
+                }
+            }
+        }
+
+        return null;
+    }
+
     private function resolveAuthenticatedUser(Client $client): array
     {
-        if (!$this->app->bound('auth') || !$this->app->resolved('auth')) {
-            return [];
+        $user = $this->authenticatedUser;
+
+        if ($user === null) {
+            $container = $this->container();
+            if ($container->bound('auth') && $container->resolved('auth')) {
+                $auth = $container->make('auth');
+                if (is_object($auth) && method_exists($auth, 'guard')) {
+                    $guard = $auth->guard();
+                    if (
+                        is_object($guard)
+                        && (!method_exists($guard, 'hasUser') || $guard->hasUser())
+                        && method_exists($guard, 'user')
+                    ) {
+                        $resolved = $guard->user();
+                        if (is_object($resolved)) {
+                            $user = $resolved;
+                        }
+                    }
+                }
+            }
         }
 
-        $auth = $this->app->make('auth');
-        if (!is_object($auth) || !method_exists($auth, 'guard')) {
-            return [];
-        }
-
-        $guard = $auth->guard();
-        if (!is_object($guard)) {
-            return [];
-        }
-
-        if (method_exists($guard, 'hasUser') && !$guard->hasUser()) {
-            return [];
-        }
-
-        if (!method_exists($guard, 'user')) {
-            return [];
-        }
-
-        $user = $guard->user();
         if (!is_object($user)) {
             return [];
         }
@@ -456,18 +633,39 @@ class LaravelEventSubscriber
 
     private function extractRequestIp(): ?string
     {
-        if (!$this->app->bound('request')) {
-            return null;
-        }
-
-        $request = $this->app->make('request');
-        if (!is_object($request) || !method_exists($request, 'ip')) {
+        $request = $this->resolveCurrentHttpRequest();
+        if ($request === null || !method_exists($request, 'ip')) {
             return null;
         }
 
         $ip = $request->ip();
 
         return is_string($ip) && $ip !== '' ? $ip : null;
+    }
+
+    private function resolveCurrentHttpRequest(): ?object
+    {
+        if ($this->currentRequest !== null) {
+            return $this->currentRequest;
+        }
+
+        $container = $this->container();
+        if (method_exists($container, 'runningInConsole') && $container->runningInConsole()) {
+            return null;
+        }
+
+        if (!$container->bound('request')) {
+            return null;
+        }
+
+        $request = $container->make('request');
+
+        return is_object($request) ? $request : null;
+    }
+
+    private function container(): Container
+    {
+        return $this->currentSandbox ?? $this->app;
     }
 
     private function isPackageLogRecord(): bool

@@ -124,9 +124,9 @@ $monitor->captureException($e);
 $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']);
 ```
 
-`captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent, dropped by a processor/`beforeSend`, or not accepted. Events include chained previous exceptions, non-zero/non-empty exception codes (`mechanism.data.code`), stack frames with five lines of source context, project-relative filenames (`projectRoot`), default `os` and `runtime` contexts, hostname, release, and environment.
+`captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent, dropped by a processor/`beforeSend`, already captured in this process, or not accepted. Events include chained previous exceptions, non-zero/non-empty exception codes (`mechanism.data.code`), stack frames with five lines of source context, project-relative filenames (`projectRoot`), default `os` and `runtime` contexts, hostname, release, and environment.
 
-When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and still include reflected `vars` unless `captureFrameVars` is set to `false`.
+When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names (including `bindings` and DB query parameter arguments) redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and still include reflected `vars` unless `captureFrameVars` is set to `false`.
 
 Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB trims frame `vars`, `breadcrumbs`, source context, `extra`, `request`, `contexts`, `user`, `tags`, `message`, and then all but the last 20 frames of each exception. If the event still exceeds 900 KB after trimming, it is dropped locally and logged once.
 
@@ -165,7 +165,7 @@ $result = $cronitor->withScope(function (Cronitor\Scope $scope) use ($cronitor) 
 });
 ```
 
-`Cronitor\Scope` also provides `clearBreadcrumbs()`, `setRequest(?array $request)`, and `clear()`. Per-call options merge over the current scope, and combined breadcrumbs are capped to `maxBreadcrumbs` (keeping the most recent). Scope event processors run before the client's `beforeSend` callback; if either throws, the error is logged once and the event is dropped. Nested captures triggered while another capture is running (including via Monolog handlers or `beforeSend`) are dropped to prevent recursion.
+`Cronitor\Scope` also provides `clearBreadcrumbs()`, `setRequest(?array $request)`, and `clear()`, and `Cronitor\Client` exposes `pushScope()` / `popScope()` for lifecycle-driven scope isolation (such as queue jobs or scheduled tasks). Per-call options merge over the current scope, and combined breadcrumbs are capped to `maxBreadcrumbs` (keeping the most recent) with sensitive keys in breadcrumb `data` scrubbed. Scope event processors run before the client's `beforeSend` callback; if either throws, the error is logged once and the event is dropped. Nested captures triggered while another capture is running (including via Monolog handlers or `beforeSend`) are dropped to prevent recursion.
 
 ### Automatic Error, Exception, and Fatal Handlers
 
@@ -188,7 +188,7 @@ Calling `registerErrorHandlers()` more than once while active is a no-op; callin
 
 Under web SAPIs (anything other than `cli`/`phpdbg`), events automatically attach sanitized request data via `Cronitor\RequestData::fromGlobals()`. Framework integrations can also construct request payloads with `Cronitor\RequestData::build($method, $url, $queryString, $headers, $options)`.
 
-Header names are normalized to lowercase with underscores converted to dashes before filtering. By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and client-IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `forwarded-for`, `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, `client-ip`, `x-cluster-client-ip`, `fastly-client-ip`, `x-original-forwarded-for`, `x-forwarded`, `x-envoy-external-address`, `via`, and similar) are omitted. `authorization`, `proxy-authorization`, `cookie`, `cookie2`, `set-cookie`, `set-cookie2`, `x-jwt`, and `PHP_AUTH_*` headers are always dropped, and sensitive keys across frame `vars`, query parameters, cookies, request bodies, headers, and `extra` are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, structured JSON or form-encoded request bodies with sensitive keys filtered (unparseable or truncated raw bodies are replaced with `"[Filtered: unparseable body]"`), IP headers, and `user.ip_address` when unset under a web SAPI.
+Header names are normalized to lowercase with underscores converted to dashes before filtering. By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and client-IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `forwarded-for`, `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, `client-ip`, `x-cluster-client-ip`, `fastly-client-ip`, `x-original-forwarded-for`, `x-forwarded`, `x-envoy-external-address`, `via`, and similar) are omitted. `authorization`, `proxy-authorization`, `cookie`, `cookie2`, `set-cookie`, `set-cookie2`, `x-jwt`, and `PHP_AUTH_*` headers are always dropped, and sensitive keys across frame `vars`, query parameters, cookies, request bodies, headers, breadcrumb `data`, and `extra` are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, structured JSON or form-encoded request bodies with sensitive keys filtered (unparseable or truncated raw bodies are replaced with `"[Filtered: unparseable body]"`), IP headers, and `user.ip_address` when unset under a web SAPI.
 
 ### Monolog Integration
 
@@ -254,11 +254,21 @@ Cronitor's Laravel integration (Laravel 10–13, PHP >= 8.1) is included directl
 
 ### Setup
 
-Install the SDK — Laravel automatically discovers `Cronitor\Laravel\CronitorServiceProvider`:
+Install the SDK — Laravel automatically discovers `Cronitor\Laravel\CronitorServiceProvider` (on PHP < 8.1 or Laravel < 10 the provider returns early as a no-op so older apps are unaffected):
 
 ```bash
 composer require cronitor/cronitor-php
 ```
+
+> **Migrating from `cronitor/laravel` with `dont-discover`:** Because `CronitorServiceProvider` is now auto-discovered from `cronitor/cronitor-php`, applications that previously opted out with `"dont-discover": ["cronitor/laravel"]` in `composer.json` must now list `"cronitor/cronitor-php"` instead:
+>
+> ```json
+> "extra": {
+>     "laravel": {
+>         "dont-discover": ["cronitor/cronitor-php"]
+>     }
+> }
+> ```
 
 Publish the configuration file:
 
@@ -280,7 +290,7 @@ All options live in `config/cronitor.php`:
 | `ingest_url` | `CRONITOR_INGEST_URL` | `null` | Ingest host (`https://cronitor.link` by default; EU accounts use `https://eu.cronitor.link`). |
 | `release` | `CRONITOR_RELEASE` | `null` | Application release identifier attached to error events. |
 | `capture_exceptions` | `CRONITOR_CAPTURE_EXCEPTIONS` | `true` | Automatically capture reported exceptions, failed queue jobs, and failed scheduled tasks. |
-| `send_default_pii` | `CRONITOR_SEND_DEFAULT_PII` | `false` | Include cookies, parsed request input, client IPs, and user email on error events. |
+| `send_default_pii` | `CRONITOR_SEND_DEFAULT_PII` | `false` | Include cookies, parsed request body, client IPs (honouring `TrustProxies`), and user email on error events. |
 | `capture_frame_vars` | `CRONITOR_CAPTURE_FRAME_VARS` | `true` | Include reflected call arguments on stack frames when PHP records them. |
 | `max_breadcrumbs` | `CRONITOR_MAX_BREADCRUMBS` | `100` | Maximum number of breadcrumbs retained per scope. |
 | `before_send` | — | `null` | Optional `callable(array $event): ?array` invoked before sending an error event; return `null` to drop. |
@@ -293,10 +303,10 @@ All options live in `config/cronitor.php`:
 
 When `enabled`, `capture_exceptions`, and `ingest_key` are configured, the service provider automatically hooks Laravel's exception handler via `reportable()` without stopping Laravel's own logging:
 
-- **Handled vs. unhandled**: exceptions caught by Laravel's HTTP kernel, console kernel, `HandleExceptions`, queue worker, or scheduler are recorded with `handled = false`; exceptions reported from application code via `report()`, `rescue()`, or a direct `ExceptionHandler::report()` call are recorded with `handled = true`. `shouldReport()` / `dontReport` rules are respected.
-- **Manual wiring**: call `Cronitor\Laravel\Integration::captureUnhandledException($e)` if your application wires exception reporting manually. Each throwable is deduplicated so it is never sent twice.
-- **Request, route, and user context**: matched routes attach the route URI template as the transaction, `route` context and tag, and privacy-filtered request data via `Cronitor\RequestData::build()`. Authenticated users attach `user.id` (and `email` / `ip_address` only when `send_default_pii` is enabled). Request scope is reset between requests (via Octane's `RequestReceived` or Laravel's `terminating` hook).
-- **Automatic breadcrumbs**: SQL queries (SQL text only, never bindings), cache operations, Laravel logs, queue jobs, and Artisan commands (plus the `command` tag while a command runs).
+- **Handled vs. unhandled**: exceptions caught by Laravel's HTTP kernel, console kernel, `HandleExceptions`, queue worker, or scheduler are recorded with `handled = false`; exceptions reported from application code via `report()`, `rescue()`, or a direct `ExceptionHandler::report()` call are recorded with `handled = true`. `shouldReport()` / `dontReport` / `ignore()` rules are respected across HTTP, console, queue, and scheduler captures.
+- **Manual wiring**: call `Cronitor\Laravel\Integration::captureUnhandledException($e)` if your application wires exception reporting manually. Throwable deduplication is process-wide across `Cronitor\Client` instances so an exception is never sent twice.
+- **Request, route, and user context**: HTTP requests attach privacy-filtered request data via `Cronitor\RequestData::build()` (including before route matching and under Octane, with `request.data` containing only the parsed request body when `send_default_pii` is enabled); matched routes also attach the route URI template as the transaction and `route` context/tag. Authenticated users on default or non-default guards attach `user.id` (plus `email` and `$request->ip()` when `send_default_pii` is enabled). Request scope is reset between requests (via Octane's `RequestReceived` or Laravel's `terminating` hook).
+- **Automatic breadcrumbs**: SQL queries (SQL text only, never bindings), cache operations, Laravel logs (with sensitive context keys scrubbed), queue jobs, and Artisan commands (plus the `command` tag while a command runs).
 - **Shared client**: inject `Cronitor\Client` from the container to call `captureException()`, `captureMessage()`, `setTag()`, `setContext()`, or `addBreadcrumb()` manually.
 
 ### Log Channel
@@ -330,11 +340,11 @@ php artisan cronitor:sync --dry-run
 php artisan cronitor:sync
 ```
 
-At runtime, Cronitor listens to `ScheduledTaskStarting`, `ScheduledTaskFinished`, and `ScheduledTaskFailed` to send `run`, `complete`, and `fail` pings, attach `schedule` context and monitor tags to the active scope, and capture unhandled task failures without duplicating exception handler reports.
+At runtime, Cronitor listens to `ScheduledTaskStarting`, `ScheduledTaskFinished`, and `ScheduledTaskFailed` to send `run`, `complete`, and `fail` pings, run each task in its own pushed scope with `schedule` context and monitor tags, and capture unhandled task failures (respecting `shouldReport()`) without duplicating exception handler reports.
 
 ### Queue Monitoring
 
-Cronitor listens to `JobProcessing`, `JobProcessed`, `JobFailed`, `Looping`, and `WorkerStopping` to send `run`, `complete`, and `fail` telemetry pings, attach monitor tags, `queue` context, and a `queue.job` breadcrumb while each job executes, capture failed job exceptions without duplication, and clear job scope between jobs.
+Cronitor listens to `JobProcessing`, `JobProcessed`, `JobFailed`, `JobExceptionOccurred`, `Looping`, and `WorkerStopping` to send `run`, `complete`, and `fail` telemetry pings, run each job in its own pushed scope with monitor tags, `queue` context, and a `queue.job` breadcrumb, capture failed job exceptions (respecting `shouldReport()`) without duplication, and pop the job scope when the job finishes so tags, user, contexts, and breadcrumbs never leak across jobs or into an enclosing request.
 
 Implement `Cronitor\Laravel\Contracts\DefinesCronitorKey` on a job to override its derived monitor key:
 

@@ -33,7 +33,7 @@ class ScheduledTaskTelemetrySubscriber
     public function handleStarting(ScheduledTaskStarting $event): void
     {
         try {
-            $this->clearScheduleScope();
+            $this->popScheduleScope();
 
             $resolved = $this->resolver->resolve($event->task);
             if ($this->resolver->isIgnored($resolved)) {
@@ -82,7 +82,7 @@ class ScheduledTaskTelemetrySubscriber
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor schedule finished listener failed: ' . $e->getMessage());
         } finally {
-            $this->clearScheduleScope();
+            $this->popScheduleScope();
         }
     }
 
@@ -126,7 +126,7 @@ class ScheduledTaskTelemetrySubscriber
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor schedule failed listener failed: ' . $e->getMessage());
         } finally {
-            $this->clearScheduleScope();
+            $this->popScheduleScope();
         }
     }
 
@@ -136,15 +136,15 @@ class ScheduledTaskTelemetrySubscriber
             return;
         }
 
-        $scope = $this->telemetry->client()->getScope();
+        $scope = $this->telemetry->client()->pushScope();
+        $this->scheduleScopeActive = true;
+
         $scope->setTag(Capture::MONITOR_TAG, $resolved['key']);
         $scope->setTag(Capture::SERIES_TAG, $series);
         $scope->setContext('schedule', $this->scheduleContextPayload($resolved));
-
-        $this->scheduleScopeActive = true;
     }
 
-    private function clearScheduleScope(): void
+    private function popScheduleScope(): void
     {
         if (!$this->scheduleScopeActive) {
             return;
@@ -157,10 +157,7 @@ class ScheduledTaskTelemetrySubscriber
         }
 
         try {
-            $scope = $this->telemetry->client()->getScope();
-            $scope->removeTag(Capture::MONITOR_TAG);
-            $scope->removeTag(Capture::SERIES_TAG);
-            $scope->setContext('schedule', null);
+            $this->telemetry->client()->popScope();
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor schedule scope cleanup failed: ' . $e->getMessage());
         }

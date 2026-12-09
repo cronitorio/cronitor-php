@@ -9,7 +9,7 @@ class Client
     const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
-    const MAX_REMEMBERED_THROWABLES = 16;
+    const MAX_REMEMBERED_THROWABLES = 64;
     public $config;
     public $apiKey;
     public $apiVersion;
@@ -29,9 +29,11 @@ class Client
     public $errorApps;
     public $errorGroups;
 
+    private static $capturedWeakMap = null;
+    private static $capturedThrowables = [];
+
     private $transport;
     private $jobStack = [];
-    private $capturedThrowables = [];
     private $scopeStack = [];
     private $errorHandler;
     private $internalErrorLogged = false;
@@ -175,6 +177,26 @@ class Client
         }
     }
 
+    public function pushScope()
+    {
+        try {
+            $scoped = clone $this->getScope();
+            $this->scopeStack[] = $scoped;
+            return $scoped;
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor pushScope error: ' . $e->getMessage());
+            return $this->getScope();
+        }
+    }
+
+    public function popScope()
+    {
+        if (count($this->scopeStack) > 1) {
+            return array_pop($this->scopeStack);
+        }
+        return null;
+    }
+
     public function withScope($callback)
     {
         if (!is_callable($callback)) {
@@ -287,22 +309,49 @@ class Client
     }
 
     /**
-     * Records that a throwable was captured, so job() and error handlers do not send it a second time.
-     * Only the most recent throwables are kept; weak references are used where PHP has them.
+     * Records that a throwable was captured process-wide, so no client sends it a second time.
+     * Uses WeakMap on PHP 8+, with a bounded WeakReference/array fallback on PHP 7.x.
      */
     public function rememberCaptured($throwable)
     {
-        $this->capturedThrowables[] = class_exists('WeakReference', false)
-            ? \WeakReference::create($throwable)
-            : $throwable;
-        if (count($this->capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
-            array_shift($this->capturedThrowables);
+        if (!($throwable instanceof Throwable)) {
+            return;
+        }
+        if (class_exists('WeakMap', false)) {
+            if (self::$capturedWeakMap === null) {
+                self::$capturedWeakMap = new \WeakMap();
+            }
+            self::$capturedWeakMap[$throwable] = true;
+            return;
+        }
+        if ($this->wasCaptured($throwable)) {
+            return;
+        }
+        if (class_exists('WeakReference', false)) {
+            self::$capturedThrowables = array_values(array_filter(
+                self::$capturedThrowables,
+                function ($entry) {
+                    return !($entry instanceof \WeakReference) || $entry->get() !== null;
+                }
+            ));
+            self::$capturedThrowables[] = \WeakReference::create($throwable);
+        } else {
+            self::$capturedThrowables[] = $throwable;
+        }
+        if (count(self::$capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
+            array_shift(self::$capturedThrowables);
         }
     }
 
     public function wasCaptured($throwable)
     {
-        foreach ($this->capturedThrowables as $entry) {
+        if (!($throwable instanceof Throwable)) {
+            return false;
+        }
+        if (class_exists('WeakMap', false)) {
+            return self::$capturedWeakMap !== null && isset(self::$capturedWeakMap[$throwable]);
+        }
+        foreach (self::$capturedThrowables as $entry) {
             $captured = $entry instanceof \WeakReference ? $entry->get() : $entry;
             if ($captured === $throwable) {
                 return true;

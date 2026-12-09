@@ -2,9 +2,10 @@
 
 ## Pre-production
 
-1. Enable package in staging with `CRONITOR_ENABLED=true`.
-2. Run `php artisan cronitor:sync --dry-run` and review monitor keys/schedules.
-3. Run `php artisan cronitor:sync` and verify monitors appear in Cronitor.
+1. If your application previously opted out of `cronitor/laravel` auto-discovery via `"extra.laravel.dont-discover": ["cronitor/laravel"]` in `composer.json`, update it to `"cronitor/cronitor-php"` instead.
+2. Enable package in staging with `CRONITOR_ENABLED=true`.
+3. Run `php artisan cronitor:sync --dry-run` and review monitor keys/schedules.
+4. Run `php artisan cronitor:sync` and verify monitors appear in Cronitor.
 
 ## Production cutover
 

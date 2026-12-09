@@ -2,9 +2,14 @@
 
 namespace Cronitor\Laravel\Telemetry;
 
+use Cronitor\Capture;
 use Cronitor\Client;
 use Cronitor\Monitor;
+use Cronitor\Monolog\Handler as MonologHandler;
 use Illuminate\Config\Repository as Config;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Container\Container as ContainerContract;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -14,11 +19,13 @@ class TelemetryEmitter
     private array $clientInitializers = [];
 
     private bool $internalErrorLogged = false;
+    private static bool $loggingWarning = false;
 
     public function __construct(
         private Config $config,
         private ?LoggerInterface $logger = null,
-        private ?Client $client = null
+        private ?Client $client = null,
+        private ?ContainerContract $app = null
     ) {
     }
 
@@ -55,7 +62,11 @@ class TelemetryEmitter
         try {
             return (bool) $this->client()->monitor($key)->ping($params);
         } catch (Throwable $e) {
-            $this->logInternalError('Cronitor telemetry ping failed: ' . $e->getMessage());
+            $this->logWarning('Cronitor telemetry ping failed', [
+                'key' => $key,
+                'state' => $state,
+                'error' => $e->getMessage(),
+            ]);
 
             return false;
         }
@@ -76,6 +87,10 @@ class TelemetryEmitter
             return null;
         }
 
+        if (!$this->shouldReport($exception)) {
+            return null;
+        }
+
         try {
             $client = $this->client();
             if ($client->wasCaptured($exception) || $client->envelopeCredentials() === null) {
@@ -92,7 +107,10 @@ class TelemetryEmitter
 
             return $client->captureException($exception, $options);
         } catch (Throwable $e) {
-            $this->logInternalError('Cronitor error capture failed: ' . $e->getMessage());
+            $this->logWarning('Cronitor error capture failed', [
+                'key' => $key,
+                'error' => $e->getMessage(),
+            ]);
 
             return null;
         }
@@ -182,6 +200,54 @@ class TelemetryEmitter
 
         $this->internalErrorLogged = true;
         \error_log($message, 0);
+    }
+
+    private function logWarning(string $message, array $context = []): void
+    {
+        $inCronitorLogChannel = class_exists(MonologHandler::class, false) && MonologHandler::isWriting();
+        if ($this->logger === null || self::$loggingWarning || Capture::isCapturing() || $inCronitorLogChannel) {
+            $detail = isset($context['error']) && is_string($context['error']) && $context['error'] !== ''
+                ? ': ' . $context['error']
+                : '';
+            $this->logInternalError($message . $detail);
+
+            return;
+        }
+
+        self::$loggingWarning = true;
+        $suppressMonolog = class_exists(MonologHandler::class, false);
+        if ($suppressMonolog) {
+            MonologHandler::beginSuppress();
+        }
+        try {
+            $this->logger->warning($message, $context);
+        } catch (Throwable $e) {
+            $this->logInternalError($message . ': ' . ($context['error'] ?? $e->getMessage()));
+        } finally {
+            if ($suppressMonolog) {
+                MonologHandler::endSuppress();
+            }
+            self::$loggingWarning = false;
+        }
+    }
+
+    private function shouldReport(Throwable $exception): bool
+    {
+        $container = $this->app ?? (class_exists(Container::class) ? Container::getInstance() : null);
+        if ($container === null || !$container->bound(ExceptionHandler::class)) {
+            return true;
+        }
+
+        try {
+            $handler = $container->make(ExceptionHandler::class);
+            if (is_object($handler) && method_exists($handler, 'shouldReport')) {
+                return (bool) $handler->shouldReport($exception);
+            }
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor shouldReport check failed: ' . $e->getMessage());
+        }
+
+        return true;
     }
 
     private function projectRoot(): ?string

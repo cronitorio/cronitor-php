@@ -319,8 +319,8 @@ final class ErrorTrackingTest extends TestBase
         $event = $this->decodeEnvelope($recorded[1]['body'])['payload'];
         $this->assertSame('generic', $event['exception']['values'][0]['mechanism']['type']);
 
-        $this->assertIsString($client->captureException($handled));
-        $this->assertCount(3, $recorded);
+        $this->assertNull($client->captureException($handled));
+        $this->assertCount(2, $recorded);
     }
 
     public function testJobFrameOfTheSdkIsLeftOutOfTheStackTrace()

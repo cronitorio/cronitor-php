@@ -289,7 +289,7 @@ class Scope
         }
 
         if (isset($crumb['data']) && is_array($crumb['data']) && !empty($crumb['data'])) {
-            $out['data'] = $crumb['data'];
+            $out['data'] = RequestData::scrubExtra($crumb['data']);
         }
 
         return $out;

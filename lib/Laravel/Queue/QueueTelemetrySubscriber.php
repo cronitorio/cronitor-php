@@ -6,6 +6,7 @@ use Cronitor\Capture;
 use Cronitor\Laravel\Support\JobKeyResolver;
 use Cronitor\Laravel\Telemetry\TelemetryEmitter;
 use Illuminate\Config\Repository as Config;
+use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
@@ -32,6 +33,10 @@ class QueueTelemetrySubscriber
         $events->listen(JobProcessed::class, [$this, 'handleJobProcessed']);
         $events->listen(JobFailed::class, [$this, 'handleJobFailed']);
 
+        if (class_exists(JobExceptionOccurred::class)) {
+            $events->listen(JobExceptionOccurred::class, [$this, 'handleJobExceptionOccurred']);
+        }
+
         if (class_exists(Looping::class)) {
             $events->listen(Looping::class, [$this, 'handleLooping']);
         }
@@ -44,7 +49,7 @@ class QueueTelemetrySubscriber
     public function handleJobProcessing(JobProcessing $event): void
     {
         try {
-            $this->clearJobScope();
+            $this->popJobScope();
 
             $context = $this->context($event);
             if ($this->shouldIgnore($context)) {
@@ -89,7 +94,7 @@ class QueueTelemetrySubscriber
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor queue processed listener failed: ' . $e->getMessage());
         } finally {
-            $this->clearJobScope();
+            $this->popJobScope();
         }
     }
 
@@ -130,17 +135,35 @@ class QueueTelemetrySubscriber
             }
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor queue failed listener failed: ' . $e->getMessage());
+        } finally {
+            $this->popJobScope();
+        }
+    }
+
+    public function handleJobExceptionOccurred(object $event): void
+    {
+        try {
+            if (
+                property_exists($event, 'job')
+                && is_object($event->job)
+                && method_exists($event->job, 'hasFailed')
+                && $event->job->hasFailed()
+            ) {
+                $this->popJobScope();
+            }
+        } catch (Throwable $e) {
+            $this->telemetry->logInternalError('Cronitor queue exception listener failed: ' . $e->getMessage());
         }
     }
 
     public function handleLooping(object $event): void
     {
-        $this->clearJobScope();
+        $this->popJobScope();
     }
 
     public function handleWorkerStopping(object $event): void
     {
-        $this->clearJobScope();
+        $this->popJobScope();
     }
 
     private function pushJobScope(array $context): void
@@ -149,7 +172,9 @@ class QueueTelemetrySubscriber
             return;
         }
 
-        $scope = $this->telemetry->client()->getScope();
+        $scope = $this->telemetry->client()->pushScope();
+        $this->jobScopeActive = true;
+
         $scope->setTag(Capture::MONITOR_TAG, $context['key']);
         $scope->setTag(Capture::SERIES_TAG, $context['series']);
         $scope->setContext('queue', $this->queueContextPayload($context));
@@ -166,11 +191,9 @@ class QueueTelemetrySubscriber
                 ],
             ]);
         }
-
-        $this->jobScopeActive = true;
     }
 
-    private function clearJobScope(): void
+    private function popJobScope(): void
     {
         if (!$this->jobScopeActive) {
             return;
@@ -183,11 +206,7 @@ class QueueTelemetrySubscriber
         }
 
         try {
-            $scope = $this->telemetry->client()->getScope();
-            $scope->removeTag(Capture::MONITOR_TAG);
-            $scope->removeTag(Capture::SERIES_TAG);
-            $scope->setContext('queue', null);
-            $scope->clearBreadcrumbs();
+            $this->telemetry->client()->popScope();
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor queue scope cleanup failed: ' . $e->getMessage());
         }

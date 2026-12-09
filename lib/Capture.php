@@ -63,6 +63,9 @@ class Capture
             if (!($throwable instanceof \Throwable)) {
                 return null;
             }
+            if ($client->wasCaptured($throwable)) {
+                return null;
+            }
             $credentials = self::credentials($client);
             if ($credentials === null) {
                 return null;
@@ -837,7 +840,7 @@ class Capture
                 break;
             }
 
-            $isSensitive = RequestData::isSensitiveKey($name);
+            $isSensitive = self::isSensitiveFrameVar($entry, $name);
             $safeName = self::truncate($name, self::MAX_VAR_KEY_LENGTH);
             $serialized = $isSensitive ? '[Filtered]' : self::serializeVar($arg, 0);
             $entryBytes = strlen($safeName) + 4 + strlen(Ingest::jsonBytes($serialized));
@@ -854,6 +857,31 @@ class Capture
         }
 
         return $vars;
+    }
+
+    private static function isSensitiveFrameVar(array $entry, $name)
+    {
+        if (RequestData::isSensitiveKey($name)) {
+            return true;
+        }
+        $lower = strtolower($name);
+        if ($lower === 'bindings' || $lower === 'binding') {
+            return true;
+        }
+        $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
+        if ($class === '') {
+            return false;
+        }
+        if ($class === 'PDO' || $class === 'PDOStatement') {
+            return in_array($lower, ['params', 'input_parameters', 'param', 'value', 'var', 'args', 'parameters'], true);
+        }
+        if (strpos($class, 'Illuminate\\Database\\') === 0 || strpos($class, 'Doctrine\\DBAL\\') === 0) {
+            return in_array($lower, ['parameters', 'params', 'args', 'values'], true);
+        }
+        if ($class === 'Illuminate\\Support\\Facades\\Facade' || $class === 'Illuminate\\Support\\Facades\\DB') {
+            return in_array($lower, ['args', 'parameters'], true);
+        }
+        return false;
     }
 
     private static function reflectParameters(array $entry)
@@ -920,7 +948,7 @@ class Capture
                     $isList = false;
                 }
                 if (is_string($k)) {
-                    $isSensitive = RequestData::isSensitiveKey($k);
+                    $isSensitive = RequestData::isSensitiveKey($k) || strtolower($k) === 'bindings';
                     $safeKey = self::truncate($k, self::MAX_VAR_KEY_LENGTH);
                     if ($isSensitive) {
                         $out[$safeKey] = '[Filtered]';

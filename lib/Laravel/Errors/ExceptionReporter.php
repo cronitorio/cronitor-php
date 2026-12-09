@@ -91,11 +91,20 @@ class ExceptionReporter
                 return null;
             }
 
-            return $client->captureException($throwable, [
+            $options = [
                 'mechanism' => 'laravel.exception_handler',
                 'handled' => $this->isHandledFromTrace(),
                 'level' => self::levelForThrowable($throwable),
-            ]);
+            ];
+
+            if ($client->getScope()->getRequest() === null && $this->app->bound(LaravelEventSubscriber::class)) {
+                $requestData = $this->app->make(LaravelEventSubscriber::class)->buildCurrentRequestData($client);
+                if ($requestData !== null) {
+                    $options['request'] = $requestData;
+                }
+            }
+
+            return $client->captureException($throwable, $options);
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor exception reporter failed: ' . $e->getMessage());
 
