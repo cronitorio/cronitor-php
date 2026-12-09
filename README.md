@@ -343,7 +343,7 @@ php artisan cronitor:sync --dry-run
 php artisan cronitor:sync
 ```
 
-At runtime, Cronitor listens to `ScheduledTaskStarting`, `ScheduledTaskFinished`, and `ScheduledTaskFailed` to send `run`, `complete`, and `fail` pings, run each task in its own pushed scope with `schedule` context and monitor tags, and capture unhandled task failures (respecting `shouldReport()`) without duplicating exception handler reports.
+At runtime, Cronitor listens to `ScheduledTaskStarting`, `ScheduledTaskFinished`, and `ScheduledTaskFailed` to send `run`, `complete`, and `fail` pings, run each task in its own pushed scope with `schedule` context and monitor tags, and capture unhandled task failures (respecting `shouldReport()`) without duplicating exception handler reports. A command that exits with a non-zero code is a failure on every Laravel version: it is pinged `fail` with the message `Exited with code N`, not `complete` (Laravel 10 and 11 only fire `ScheduledTaskFinished` for it). A task that runs in the background is the exception, as it is for Laravel: the exit code known at that point is that of starting it.
 
 ### Queue Monitoring
 

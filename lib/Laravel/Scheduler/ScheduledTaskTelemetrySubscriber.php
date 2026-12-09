@@ -15,6 +15,14 @@ class ScheduledTaskTelemetrySubscriber
 
     private array $seriesByToken = [];
     private array $startedAtByToken = [];
+
+    /**
+     * Series of the tasks whose non-zero exit code was already reported as a failure when they finished.
+     * Laravel 12 and later fire ScheduledTaskFailed for the same failure right afterwards.
+     *
+     * @var array<string, string>
+     */
+    private array $exitCodeFailures = [];
     private bool $scheduleScopeActive = false;
 
     public function __construct(
@@ -45,6 +53,7 @@ class ScheduledTaskTelemetrySubscriber
 
             $this->seriesByToken[$token] = $series;
             $this->startedAtByToken[$token] = microtime(true);
+            unset($this->exitCodeFailures[$token]);
 
             $this->pushScheduleScope($resolved, $series);
 
@@ -71,12 +80,26 @@ class ScheduledTaskTelemetrySubscriber
             $series = $this->seriesByToken[$token] ?? hash('sha256', $resolved['key'] . '|' . $token);
 
             $metrics = ['duration' => round($event->runtime, 6)];
-            $this->telemetry->ping(
-                $resolved['key'],
-                'complete',
-                $series,
-                $metrics
-            );
+            $exitCode = $this->failedExitCode($event->task);
+
+            if ($exitCode !== null) {
+                // The framework fires this event for a command that exited non-zero as well.
+                $this->telemetry->ping(
+                    $resolved['key'],
+                    'fail',
+                    $series,
+                    $metrics,
+                    'Exited with code ' . $exitCode
+                );
+                $this->exitCodeFailures[$token] = $series;
+            } else {
+                $this->telemetry->ping(
+                    $resolved['key'],
+                    'complete',
+                    $series,
+                    $metrics
+                );
+            }
 
             unset($this->seriesByToken[$token], $this->startedAtByToken[$token]);
         } catch (Throwable $e) {
@@ -95,7 +118,10 @@ class ScheduledTaskTelemetrySubscriber
             }
 
             $token = $this->token($event->task);
-            $series = $this->seriesByToken[$token] ?? hash('sha256', $resolved['key'] . '|' . $token);
+            $alreadyPinged = isset($this->exitCodeFailures[$token]);
+            $series = $this->exitCodeFailures[$token]
+                ?? $this->seriesByToken[$token]
+                ?? hash('sha256', $resolved['key'] . '|' . $token);
 
             $metrics = [];
             if (isset($this->startedAtByToken[$token])) {
@@ -106,7 +132,9 @@ class ScheduledTaskTelemetrySubscriber
             $message = $exceptionMessage !== ''
                 ? $this->truncateMessage($exceptionMessage)
                 : null;
-            $this->telemetry->ping($resolved['key'], 'fail', $series, $metrics, $message);
+            if (!$alreadyPinged) {
+                $this->telemetry->ping($resolved['key'], 'fail', $series, $metrics, $message);
+            }
 
             if ($event->exception instanceof Throwable) {
                 $this->telemetry->captureException(
@@ -122,7 +150,7 @@ class ScheduledTaskTelemetrySubscriber
                 );
             }
 
-            unset($this->seriesByToken[$token], $this->startedAtByToken[$token]);
+            unset($this->seriesByToken[$token], $this->startedAtByToken[$token], $this->exitCodeFailures[$token]);
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor schedule failed listener failed: ' . $e->getMessage());
         } finally {
@@ -169,6 +197,23 @@ class ScheduledTaskTelemetrySubscriber
             'task' => $resolved['summary'],
             'expression' => $resolved['schedule'],
         ];
+    }
+
+    /**
+     * The exit code of a task that ran in the foreground and failed, or null. A background task only
+     * has the exit code of starting it, which the framework ignores as well.
+     */
+    private function failedExitCode(object $task): ?int
+    {
+        if (!isset($task->exitCode) || !is_int($task->exitCode) || $task->exitCode === 0) {
+            return null;
+        }
+
+        if (isset($task->runInBackground) && $task->runInBackground) {
+            return null;
+        }
+
+        return $task->exitCode;
     }
 
     private function token(object $task): string
