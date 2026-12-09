@@ -254,6 +254,9 @@ class RequestData
             } else {
                 $filteredHeaders[$lower] = Capture::safeStr($value);
             }
+            if ($lower === 'referer' || $lower === 'referrer') {
+                $filteredHeaders[$lower] = self::filterUrlQuery($filteredHeaders[$lower]);
+            }
         }
 
         $result = [
@@ -331,6 +334,24 @@ class RequestData
             }
         }
         return implode('&', $filtered);
+    }
+
+    /**
+     * A URL with its query string (and a query-like fragment) filtered like the query string of the request.
+     */
+    private static function filterUrlQuery($url)
+    {
+        $fragment = '';
+        $hashPos = strpos($url, '#');
+        if ($hashPos !== false) {
+            $fragment = '#' . self::filterQueryString(substr($url, $hashPos + 1));
+            $url = substr($url, 0, $hashPos);
+        }
+        $queryPos = strpos($url, '?');
+        if ($queryPos !== false) {
+            $url = substr($url, 0, $queryPos + 1) . self::filterQueryString(substr($url, $queryPos + 1));
+        }
+        return $url . $fragment;
     }
 
     private static function scrubTopLevelBody($data, $contentType = '')

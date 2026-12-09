@@ -123,4 +123,32 @@ final class ScrubTest extends TestBase
         $this->assertStringNotContainsString('TAG-SECRET', $this->raw);
         $this->assertStringNotContainsString('TAG-OPTION-SECRET', $this->raw);
     }
+
+    public function testRefererQueryStringIsFilteredLikeTheRequestUrl()
+    {
+        $request = RequestData::build('GET', 'https://shop.example.com/cart', '', [
+            'Referer' => 'https://shop.example.com/reset?token=REFERER-SECRET&page=2&code=OAUTH-CODE#access_token=FRAGMENT-SECRET',
+            'User-Agent' => 'CronitorTest/1.0',
+        ]);
+
+        $this->assertSame(
+            'https://shop.example.com/reset?token=[Filtered]&page=2&code=[Filtered]#access_token=[Filtered]',
+            $request['headers']['referer']
+        );
+        $this->assertSame('CronitorTest/1.0', $request['headers']['user-agent']);
+
+        $fromGlobals = RequestData::fromGlobals([
+            'REQUEST_METHOD' => 'GET',
+            'HTTP_HOST' => 'shop.example.com',
+            'REQUEST_URI' => '/cart',
+            'HTTP_REFERER' => 'https://shop.example.com/login?password=REFERER-SECRET&next=%2Fcart',
+        ]);
+        $this->assertSame(
+            'https://shop.example.com/login?password=[Filtered]&next=%2Fcart',
+            $fromGlobals['headers']['referer']
+        );
+
+        $plain = RequestData::build('GET', 'https://shop.example.com/', '', ['Referer' => 'https://example.com/pricing']);
+        $this->assertSame('https://example.com/pricing', $plain['headers']['referer']);
+    }
 }
