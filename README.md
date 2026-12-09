@@ -347,7 +347,7 @@ At runtime, Cronitor listens to `ScheduledTaskStarting`, `ScheduledTaskFinished`
 
 ### Queue Monitoring
 
-Cronitor listens to `JobProcessing`, `JobProcessed`, `JobFailed`, `JobExceptionOccurred`, `Looping`, and `WorkerStopping` to send `run`, `complete`, and `fail` telemetry pings, run each job in its own pushed scope with monitor tags, `queue` context, and a `queue.job` breadcrumb, capture failed job exceptions (respecting `shouldReport()`) without duplication, and pop the job scope when the job finishes so tags, user, contexts, and breadcrumbs never leak across jobs or into an enclosing request.
+Cronitor listens to `JobProcessing`, `JobProcessed`, `JobFailed`, `JobExceptionOccurred`, `Looping`, and `WorkerStopping` to send `run`, `complete`, and `fail` telemetry pings, run each job in its own pushed scope with monitor tags, `queue` context, and a `queue.job` breadcrumb, capture failed job exceptions (respecting `shouldReport()`) without duplication, and pop the job scope when the job finishes so tags, user, contexts, and breadcrumbs never leak across jobs or into an enclosing request. Job scopes nest: a job that runs another job inside itself (`dispatchSync`, the `sync` connection) gets its own scope back when the inner job ends. A job that throws and is released for retry keeps its scope until the worker has reported the exception, and loses it before the next job starts.
 
 Implement `Cronitor\Laravel\Contracts\DefinesCronitorKey` on a job to override its derived monitor key:
 
