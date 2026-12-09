@@ -1,0 +1,206 @@
+<?php
+
+namespace Cronitor\Laravel\Telemetry;
+
+use Cronitor\Client;
+use Cronitor\Monitor;
+use Illuminate\Config\Repository as Config;
+use Psr\Log\LoggerInterface;
+use Throwable;
+
+class TelemetryEmitter
+{
+    /** @var array<int, callable(Client): void> */
+    private array $clientInitializers = [];
+
+    private bool $internalErrorLogged = false;
+
+    public function __construct(
+        private Config $config,
+        private ?LoggerInterface $logger = null,
+        private ?Client $client = null
+    ) {
+    }
+
+    public function ping(
+        string $key,
+        string $state,
+        string $series,
+        array $metrics = [],
+        ?string $message = null
+    ): bool {
+        if ($key === '' || !$this->config->get('cronitor.enabled', true)) {
+            return false;
+        }
+
+        if ($this->apiKey() === '') {
+            return false;
+        }
+
+        $params = [
+            'state' => $state,
+            'series' => $series,
+            // Disable retries for worker safety; we do not want blocking backoff in app runtime.
+            'retryCount' => Monitor::PING_RETRY_THRESHOLD,
+        ];
+
+        if (!empty($metrics)) {
+            $params['metrics'] = $metrics;
+        }
+
+        if ($message !== null && $message !== '') {
+            $params['message'] = $message;
+        }
+
+        try {
+            return (bool) $this->client()->monitor($key)->ping($params);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor telemetry ping failed: ' . $e->getMessage());
+
+            return false;
+        }
+    }
+
+    public function captureException(
+        Throwable $exception,
+        string $key,
+        string $series,
+        string $mechanism = 'cronitor.laravel',
+        array $extraOptions = []
+    ): ?string {
+        if ($key === '' || !$this->config->get('cronitor.enabled', true)) {
+            return null;
+        }
+
+        if (!$this->config->get('cronitor.capture_exceptions', true)) {
+            return null;
+        }
+
+        try {
+            $client = $this->client();
+            if ($client->wasCaptured($exception) || $client->envelopeCredentials() === null) {
+                return null;
+            }
+
+            $options = array_merge($extraOptions, [
+                'monitor' => $key,
+                'series' => $series,
+                'env' => $client->environment,
+                'mechanism' => $mechanism,
+                'handled' => false,
+            ]);
+
+            return $client->captureException($exception, $options);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor error capture failed: ' . $e->getMessage());
+
+            return null;
+        }
+    }
+
+    public function client(): Client
+    {
+        if ($this->client !== null) {
+            return $this->client;
+        }
+
+        $options = [
+            'apiVersion' => $this->config->get('cronitor.api_version') ?: null,
+            'environment' => $this->config->get('cronitor.environment') ?: null,
+            'ingestKey' => $this->config->get('cronitor.ingest_key') ?: null,
+            'ingestUrl' => $this->config->get('cronitor.ingest_url') ?: null,
+            'release' => $this->config->get('cronitor.release') ?: null,
+            'captureExceptions' => (bool) $this->config->get('cronitor.capture_exceptions', true),
+            'projectRoot' => $this->projectRoot(),
+            'sendDefaultPii' => (bool) $this->config->get('cronitor.send_default_pii', false),
+            'captureFrameVars' => (bool) $this->config->get('cronitor.capture_frame_vars', true),
+            'maxBreadcrumbs' => max(0, (int) $this->config->get('cronitor.max_breadcrumbs', 100)),
+        ];
+
+        $beforeSend = $this->config->get('cronitor.before_send');
+        if (is_callable($beforeSend)) {
+            $options['beforeSend'] = $beforeSend;
+        }
+
+        $this->client = new Client($this->apiKey() ?: null, $options);
+
+        foreach ($this->clientInitializers as $initializer) {
+            try {
+                $initializer($this->client);
+            } catch (Throwable $e) {
+                $this->logInternalError('Cronitor client initializer error: ' . $e->getMessage());
+            }
+        }
+
+        return $this->client;
+    }
+
+    public function hasClient(): bool
+    {
+        return $this->client !== null;
+    }
+
+    public function hasIngestKey(): bool
+    {
+        if ($this->client !== null) {
+            return $this->client->envelopeCredentials() !== null;
+        }
+
+        $key = $this->config->get('cronitor.ingest_key');
+        if (is_string($key) && trim($key) !== '') {
+            return true;
+        }
+
+        $envKey = getenv('CRONITOR_INGEST_KEY');
+
+        return is_string($envKey) && trim($envKey) !== '';
+    }
+
+    /**
+     * Registers a callback invoked once the shared Client instance is created.
+     *
+     * @param callable(Client): void $initializer
+     */
+    public function addClientInitializer(callable $initializer): void
+    {
+        $this->clientInitializers[] = $initializer;
+
+        if ($this->client !== null) {
+            try {
+                $initializer($this->client);
+            } catch (Throwable $e) {
+                $this->logInternalError('Cronitor client initializer error: ' . $e->getMessage());
+            }
+        }
+    }
+
+    public function logInternalError(string $message): void
+    {
+        if ($this->internalErrorLogged) {
+            return;
+        }
+
+        $this->internalErrorLogged = true;
+        \error_log($message, 0);
+    }
+
+    private function projectRoot(): ?string
+    {
+        if (!function_exists('base_path')) {
+            return null;
+        }
+
+        try {
+            $path = base_path();
+
+            return is_string($path) && $path !== '' ? $path : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function apiKey(): string
+    {
+        return (string) ($this->config->get('cronitor.api_key') ?: '');
+    }
+}

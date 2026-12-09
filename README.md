@@ -11,6 +11,7 @@ In this guide:
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
 - [Error Tracking](#error-tracking)
+- [Laravel Integration](#laravel-integration)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Upgrading](#upgrading)
@@ -246,6 +247,110 @@ $group->update(['status' => 'resolved', 'env' => 'production']);
 $events = $group->events(['env' => 'production', 'limit' => 25]);
 $event = $group->event($events['data'][0]['event_id']);
 ```
+
+## Laravel Integration
+
+Cronitor's Laravel integration (Laravel 10–13, PHP >= 8.1) is included directly in `cronitor/cronitor-php`. The standalone `cronitor/laravel` package is deprecated in favour of this package.
+
+### Setup
+
+Install the SDK — Laravel automatically discovers `Cronitor\Laravel\CronitorServiceProvider`:
+
+```bash
+composer require cronitor/cronitor-php
+```
+
+Publish the configuration file:
+
+```bash
+php artisan vendor:publish --tag=cronitor-config
+```
+
+### Configuration
+
+All options live in `config/cronitor.php`:
+
+| Key | Env Var | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | `CRONITOR_ENABLED` | `true` | Global on/off switch for the Laravel integration. |
+| `api_key` | `CRONITOR_API_KEY` | `null` | Cronitor REST API key (required for `cronitor:sync` and telemetry pings). |
+| `api_version` | `CRONITOR_API_VERSION` | `null` | Optional API version passed to `Cronitor\Client`. |
+| `environment` | `CRONITOR_ENVIRONMENT` | `null` | Environment tag attached to pings and error events. |
+| `ingest_key` | `CRONITOR_INGEST_KEY` | `null` | Error App ingest key for error tracking. |
+| `ingest_url` | `CRONITOR_INGEST_URL` | `null` | Ingest host (`https://cronitor.link` by default; EU accounts use `https://eu.cronitor.link`). |
+| `release` | `CRONITOR_RELEASE` | `null` | Application release identifier attached to error events. |
+| `capture_exceptions` | `CRONITOR_CAPTURE_EXCEPTIONS` | `true` | Automatically capture reported exceptions, failed queue jobs, and failed scheduled tasks. |
+| `send_default_pii` | `CRONITOR_SEND_DEFAULT_PII` | `false` | Include cookies, parsed request input, client IPs, and user email on error events. |
+| `capture_frame_vars` | `CRONITOR_CAPTURE_FRAME_VARS` | `true` | Include reflected call arguments on stack frames when PHP records them. |
+| `max_breadcrumbs` | `CRONITOR_MAX_BREADCRUMBS` | `100` | Maximum number of breadcrumbs retained per scope. |
+| `before_send` | — | `null` | Optional `callable(array $event): ?array` invoked before sending an error event; return `null` to drop. |
+| `breadcrumbs` | — | all `true` | Toggles for automatic breadcrumbs: `sql`, `cache`, `logs`, `queue`, `commands`. |
+| `monitor_defaults` | — | `[]` | Default monitor attributes (for example `notify`, `group`) merged into monitors synced by `cronitor:sync`. |
+| `ignored_jobs` | — | `[]` | Queue raw class names or resolved monitor keys to skip for queue telemetry. |
+| `ignored_tasks` | — | `[]` | Scheduled task summaries or resolved monitor keys to skip for sync and telemetry. |
+
+### Automatic Error Capture, Context, and Breadcrumbs
+
+When `enabled`, `capture_exceptions`, and `ingest_key` are configured, the service provider automatically hooks Laravel's exception handler via `reportable()` without stopping Laravel's own logging:
+
+- **Handled vs. unhandled**: exceptions caught by Laravel's HTTP kernel, console kernel, `HandleExceptions`, queue worker, or scheduler are recorded with `handled = false`; exceptions reported from application code via `report()`, `rescue()`, or a direct `ExceptionHandler::report()` call are recorded with `handled = true`. `shouldReport()` / `dontReport` rules are respected.
+- **Manual wiring**: call `Cronitor\Laravel\Integration::captureUnhandledException($e)` if your application wires exception reporting manually. Each throwable is deduplicated so it is never sent twice.
+- **Request, route, and user context**: matched routes attach the route URI template as the transaction, `route` context and tag, and privacy-filtered request data via `Cronitor\RequestData::build()`. Authenticated users attach `user.id` (and `email` / `ip_address` only when `send_default_pii` is enabled). Request scope is reset between requests (via Octane's `RequestReceived` or Laravel's `terminating` hook).
+- **Automatic breadcrumbs**: SQL queries (SQL text only, never bindings), cache operations, Laravel logs, queue jobs, and Artisan commands (plus the `command` tag while a command runs).
+- **Shared client**: inject `Cronitor\Client` from the container to call `captureException()`, `captureMessage()`, `setTag()`, `setContext()`, or `addBreadcrumb()` manually.
+
+### Log Channel
+
+The service provider registers a `cronitor` log driver backed by `Cronitor\Monolog\Handler`. Add it to `config/logging.php` and include it in your `stack` channel:
+
+```php
+'channels' => [
+    'stack' => [
+        'driver' => 'stack',
+        'channels' => ['single', 'cronitor'],
+        'ignore_exceptions' => false,
+    ],
+
+    'cronitor' => [
+        'driver' => 'cronitor',
+        'level' => 'error',
+        // 'bubble' => true,
+    ],
+],
+```
+
+Because the exception handler hook captures reported exceptions first and `Cronitor\Monolog\Handler` skips already-captured throwables, stacking the `cronitor` channel does not double-send exceptions while still forwarding `Log::error(...)` and higher log records to Cronitor.
+
+### Scheduler Sync and Telemetry
+
+Provision Cronitor job monitors directly from `Schedule::events()` during deployment:
+
+```bash
+php artisan cronitor:sync --dry-run
+php artisan cronitor:sync
+```
+
+At runtime, Cronitor listens to `ScheduledTaskStarting`, `ScheduledTaskFinished`, and `ScheduledTaskFailed` to send `run`, `complete`, and `fail` pings, attach `schedule` context and monitor tags to the active scope, and capture unhandled task failures without duplicating exception handler reports.
+
+### Queue Monitoring
+
+Cronitor listens to `JobProcessing`, `JobProcessed`, `JobFailed`, `Looping`, and `WorkerStopping` to send `run`, `complete`, and `fail` telemetry pings, attach monitor tags, `queue` context, and a `queue.job` breadcrumb while each job executes, capture failed job exceptions without duplication, and clear job scope between jobs.
+
+Implement `Cronitor\Laravel\Contracts\DefinesCronitorKey` on a job to override its derived monitor key:
+
+```php
+use Cronitor\Laravel\Contracts\DefinesCronitorKey;
+
+class ShipOrder implements DefinesCronitorKey
+{
+    public function cronitorKey(): string
+    {
+        return 'ship-order';
+    }
+}
+```
+
+See [docs/laravel/architecture.md](docs/laravel/architecture.md) and [docs/laravel/rollout-checklist.md](docs/laravel/rollout-checklist.md) for deployment architecture and rollout details.
 
 ## Configuring Monitors
 
