@@ -251,12 +251,18 @@ class LaravelIntegrationTest extends TestCase
         $connection = $this->createStub(Connection::class);
         $connection->method('getName')->willReturn('mysql');
 
-        Route::post('/orders/{id}/explode', function () use ($connection) {
+        $cacheEvents = [
+            self::cacheEvent(CacheHit::class, 'orders:42', ['total' => 100]),
+            self::cacheEvent(CacheMissed::class, 'orders:99'),
+            self::cacheEvent(KeyWritten::class, 'orders:42', ['total' => 100], 60),
+            self::cacheEvent(KeyForgotten::class, 'orders:42'),
+        ];
+
+        Route::post('/orders/{id}/explode', function () use ($connection, $cacheEvents) {
             Event::dispatch(new QueryExecuted('select * from orders where id = ?', ['secret-binding'], 4.2, $connection));
-            Event::dispatch(new CacheHit('orders:42', ['total' => 100]));
-            Event::dispatch(new CacheMissed('orders:99'));
-            Event::dispatch(new KeyWritten('orders:42', ['total' => 100], 60));
-            Event::dispatch(new KeyForgotten('orders:42'));
+            foreach ($cacheEvents as $cacheEvent) {
+                Event::dispatch($cacheEvent);
+            }
             Log::warning('retrying gateway', ['exception' => new RuntimeException('inner'), 'attempt' => 2]);
 
             throw new RuntimeException('order explosion');
@@ -384,6 +390,16 @@ class LaravelIntegrationTest extends TestCase
                 return ['code' => 200, 'headers' => []];
             }
         ));
+    }
+
+    /**
+     * Laravel 11 added a leading $storeName argument to the cache event constructors.
+     */
+    private static function cacheEvent(string $class, string $key, ...$rest): object
+    {
+        $first = (new \ReflectionMethod($class, '__construct'))->getParameters()[0]->getName();
+
+        return $first === 'storeName' ? new $class('array', $key, ...$rest) : new $class($key, ...$rest);
     }
 
     private function decodeEvent(string $gzippedEnvelope): array
