@@ -67,7 +67,6 @@ class Capture
             if ($credentials === null) {
                 return null;
             }
-            $client->rememberCaptured($throwable);
             $mechanism = isset($options['mechanism'])
                 ? self::truncate(self::safeStr($options['mechanism']), self::MAX_MECHANISM_LENGTH)
                 : 'generic';
@@ -87,9 +86,13 @@ class Capture
             }
 
             $event = self::finalizeEvent($event);
-            return $client->getTransport()->submitEvent($event, $credentials, $client->ingestTimeout)
-                ? $event['event_id']
-                : null;
+            if (!$client->getTransport()->submitEvent($event, $credentials, $client->ingestTimeout)) {
+                return null;
+            }
+            // Only an accepted event counts: a capture that a processor dropped or whose send failed
+            // must not keep job() and the error handlers from reporting the throwable.
+            $client->rememberCaptured($throwable);
+            return $event['event_id'];
         } catch (\Throwable $e) {
             $client->logInternalError('Cronitor could not capture an exception: ' . $e->getMessage());
             return null;

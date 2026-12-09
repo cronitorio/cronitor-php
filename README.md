@@ -207,7 +207,7 @@ $logger->pushHandler(new Handler($cronitor, Logger::ERROR));
 
 ### Exceptions inside `$cronitor->job`
 
-When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time.
+When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time. A capture only counts once Cronitor accepted the event: one that `beforeSend` or an event processor dropped, or whose send failed, does not.
 
 Auto-capture defaults to `true`. Disable it globally or per job:
 

@@ -286,6 +286,49 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame(['type' => 'cronitor.job', 'handled' => false], $second['exception']['values'][0]['mechanism']);
     }
 
+    public function testAThrowableCountsAsCapturedOnlyWhenItsEventWasAccepted()
+    {
+        test::double('Cronitor\HttpClient', ['get' => ['code' => 200, 'content' => '']]);
+        $statuses = [400, 200, 200];
+        $recorded = new \ArrayObject();
+        $client = new Client('api_secret_key', ['ingestKey' => 'ing_abc123']);
+        $client->setTransport(new Transport(function ($url, $body) use (&$statuses, $recorded) {
+            $recorded->append($body);
+            return ['code' => array_shift($statuses), 'headers' => [], 'error' => null];
+        }));
+
+        // The application's own capture is answered with HTTP 400: job() must still report the exception.
+        $rejected = new \RuntimeException('rejected the first time');
+        $firstResult = 'not called';
+        try {
+            $client->job('billing-job', function () use ($client, $rejected, &$firstResult) {
+                $firstResult = $client->captureException($rejected);
+                throw $rejected;
+            });
+            $this->fail('Expected the exception to be rethrown');
+        } catch (\RuntimeException $e) {
+            $this->assertSame($rejected, $e);
+        }
+        $this->assertNull($firstResult);
+        $this->assertCount(2, $recorded);
+        $event = $this->decodeEnvelope($recorded[1])['payload'];
+        $this->assertSame('cronitor.job', $event['exception']['values'][0]['mechanism']['type']);
+        $this->assertTrue($client->wasCaptured($rejected));
+
+        // A capture that beforeSend dropped does not count either.
+        $drop = true;
+        $client->beforeSend = function ($event) use (&$drop) {
+            return $drop ? null : $event;
+        };
+        $dropped = new \RuntimeException('dropped by beforeSend once');
+        $this->assertNull($client->captureException($dropped));
+        $this->assertFalse($client->wasCaptured($dropped));
+        $drop = false;
+        $this->assertIsString($client->captureException($dropped));
+        $this->assertTrue($client->wasCaptured($dropped));
+        $this->assertCount(3, $recorded);
+    }
+
     public function testJobDoesNotSendAnExceptionThatWasAlreadyCaptured()
     {
         test::double('Cronitor\HttpClient', ['get' => ['code' => 200, 'content' => '']]);
