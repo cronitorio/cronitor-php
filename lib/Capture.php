@@ -794,6 +794,9 @@ class Capture
         if (!isset($entry['args']) || !is_array($entry['args']) || empty($entry['args'])) {
             return [];
         }
+        if (self::isQueueTransportFrame($entry)) {
+            return [];
+        }
 
         $reflected = self::reflectParameters($entry);
         if ($reflected === null || empty($reflected['params'])) {
@@ -857,6 +860,27 @@ class Capture
         }
 
         return $vars;
+    }
+
+    /**
+     * Frames of the queue machinery are handed the job as it travels: the serialized job object, with
+     * every constructor property in it, or the raw payload. Their variables are not sent at all; the
+     * job name, queue, connection and attempt are in the event's queue context.
+     */
+    private static function isQueueTransportFrame(array $entry)
+    {
+        $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
+
+        return strpos($class, 'Illuminate\\Queue\\') === 0 || strpos($class, 'Laravel\\Horizon\\') === 0;
+    }
+
+    /**
+     * True for a string that holds serialized PHP data (serialize() output), also inside JSON, where
+     * the quotes are escaped. A queue payload is the usual case.
+     */
+    private static function holdsSerializedPhp($value)
+    {
+        return preg_match('/\b[OCE]:\d+:\\\\?"[A-Za-z_\\\\]|^a:\d+:\{/', $value) === 1;
     }
 
     private static function isSensitiveFrameVar(array $entry, $name)
@@ -926,12 +950,15 @@ class Capture
             return $value;
         }
         if (is_string($value)) {
-            return self::truncate($value, self::MAX_VAR_STRING_LENGTH);
+            $value = self::truncate($value, self::MAX_VAR_STRING_LENGTH);
+            return self::holdsSerializedPhp($value) ? '[Filtered]' : $value;
         }
         if (is_array($value)) {
             if ($depth >= self::MAX_VAR_ARRAY_DEPTH) {
                 return '...';
             }
+            // The data of a queued command: "command" is the serialized (or encrypted) job object.
+            $queuedCommand = array_key_exists('commandName', $value) && array_key_exists('command', $value);
             $out = [];
             $count = 0;
             $isList = true;
@@ -948,7 +975,8 @@ class Capture
                     $isList = false;
                 }
                 if (is_string($k)) {
-                    $isSensitive = RequestData::isSensitiveKey($k) || strtolower($k) === 'bindings';
+                    $isSensitive = RequestData::isSensitiveKey($k) || strtolower($k) === 'bindings'
+                        || ($queuedCommand && $k === 'command');
                     $safeKey = self::truncate($k, self::MAX_VAR_KEY_LENGTH);
                     if ($isSensitive) {
                         $out[$safeKey] = '[Filtered]';
