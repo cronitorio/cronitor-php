@@ -69,4 +69,23 @@ final class ScrubTest extends TestBase
         $this->assertStringContainsString('"empty_object":{}', $this->raw);
         $this->assertStringNotContainsString('SECRET', $this->raw);
     }
+
+    public function testBreadcrumbDataIsScrubbed()
+    {
+        $event = $this->captureWith(function (Client $client) {
+            $client->addBreadcrumb(['category' => 'http', 'message' => 'call', 'data' => [
+                'token' => 'CRUMB-ARRAY-SECRET',
+                'status' => 200,
+                'body' => (object) ['token' => 'CRUMB-OBJ-SECRET', 'id' => 5],
+            ]]);
+        }, ['breadcrumbs' => [['category' => 'auth', 'message' => 'login', 'data' => ['password' => 'CRUMB-OPTION-SECRET']]]]);
+
+        $crumbs = $event['breadcrumbs']['values'];
+        $this->assertSame(
+            ['token' => '[Filtered]', 'status' => 200, 'body' => ['token' => '[Filtered]', 'id' => 5]],
+            $crumbs[0]['data']
+        );
+        $this->assertSame(['password' => '[Filtered]'], $crumbs[1]['data']);
+        $this->assertStringNotContainsString('SECRET', $this->raw);
+    }
 }

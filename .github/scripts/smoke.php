@@ -47,7 +47,8 @@ function smoke_child($scenario)
             $log = new Monolog\Logger('smoke');
             $log->pushHandler(new Cronitor\Monolog\BreadcrumbHandler($client));
             $log->pushHandler(new Cronitor\Monolog\Handler($client));
-            $log->info('before', ['attempt' => 1]);
+            // Concatenated so the literal does not appear in the source context lines of the event.
+            $log->info('before', ['password' => 'smoke-' . 'secret']);
             $log->error('smoke monolog', ['exception' => new RuntimeException('smoke monolog exception')]);
             exit(0);
     }
@@ -125,6 +126,9 @@ foreach ($expected as $scenario => $want) {
             if ($want[$index] !== null && $got[$index] !== $want[$index]) {
                 $problems[] = "$name: expected " . json_encode($want[$index]) . ', got ' . json_encode($got[$index]);
             }
+        }
+        if (strpos($request['body'], 'smoke-secret') !== false) {
+            $problems[] = 'a filtered value was sent';
         }
     }
     echo str_pad($scenario, 10), $problems ? 'FAIL: ' . implode('; ', $problems) : 'ok', "\n";
