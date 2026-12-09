@@ -4,28 +4,85 @@ namespace Cronitor;
 
 class RequestData
 {
-    const SENSITIVE_KEY_REGEX = '/pass|secret|token|auth|key|session|csrf|xsrf|signature|credential|card|cvv|cvc|ssn|private/i';
-    const SENSITIVE_HEADER_REGEX = '/token|secret|key|auth|session|password|csrf|xsrf|signature|credential/i';
+    const SENSITIVE_KEY_REGEX = '/pass|passwd|secret|token|auth|key|sess|csrf|xsrf|signature|hmac|cred(?:s|ential)|card|cvv|cvc|ssn|private|bearer|jwt|remember[_-]|(?:^|[^a-z0-9])(?:pw|pwd|pin|sid|dsn|t?otp)(?:$|[^a-z0-9])|(?-i:(?<=[a-z])(?:Pw|Pwd|Pin|Sid|Dsn|Otp)(?![a-z]))/i';
+    const SENSITIVE_HEADER_REGEX = self::SENSITIVE_KEY_REGEX;
     const MAX_BODY_STRING_BYTES = 10240;
     const MAX_SCRUB_DEPTH = 10;
+    const MAX_EXTRA_SCRUB_NODES = 10000;
+    const UNPARSEABLE_BODY_PLACEHOLDER = '[Filtered: unparseable body]';
 
     const DROPPED_HEADERS = [
         'cookie' => true,
+        'cookie2' => true,
         'set-cookie' => true,
+        'set-cookie2' => true,
         'authorization' => true,
         'proxy-authorization' => true,
         'php-auth-pw' => true,
         'php-auth-user' => true,
         'php-auth-digest' => true,
+        'x-jwt' => true,
     ];
 
     const IP_HEADERS = [
         'x-forwarded-for' => true,
         'x-real-ip' => true,
         'forwarded' => true,
+        'forwarded-for' => true,
         'cf-connecting-ip' => true,
         'true-client-ip' => true,
+        'x-client-ip' => true,
+        'client-ip' => true,
+        'x-cluster-client-ip' => true,
+        'fastly-client-ip' => true,
+        'x-original-forwarded-for' => true,
+        'x-forwarded' => true,
+        'x-envoy-external-address' => true,
+        'via' => true,
+        'x-originating-ip' => true,
+        'x-remote-ip' => true,
+        'x-remote-addr' => true,
+        'x-appengine-user-ip' => true,
+        'fly-client-ip' => true,
     ];
+
+    public static function isSensitiveKey($key, $matchExactCode = false)
+    {
+        if (!is_string($key) || $key === '') {
+            return false;
+        }
+        if ($matchExactCode && strtolower(trim($key)) === 'code') {
+            return true;
+        }
+        return preg_match(self::SENSITIVE_KEY_REGEX, $key) === 1;
+    }
+
+    public static function scrubExtra(array $data, $depth = 0, &$budget = null)
+    {
+        if ($budget === null) {
+            $budget = self::MAX_EXTRA_SCRUB_NODES;
+        }
+        $out = [];
+        foreach ($data as $key => $value) {
+            $budget -= 1;
+            if ($budget < 0) {
+                $out['...'] = '<truncated>';
+                break;
+            }
+            if (is_string($key) && self::isSensitiveKey($key)) {
+                $out[$key] = '[Filtered]';
+            } elseif (is_array($value)) {
+                if ($depth >= self::MAX_SCRUB_DEPTH) {
+                    $out[$key] = '[...]';
+                } else {
+                    $out[$key] = self::scrubExtra($value, $depth + 1, $budget);
+                }
+            } else {
+                $out[$key] = $value;
+            }
+        }
+        return $out;
+    }
 
     /**
      * Builds normalized HTTP request data from server globals, or returns null when no HTTP request is present.
@@ -110,7 +167,7 @@ class RequestData
                 if ($usingSuperglobals) {
                     if (isset($_POST) && is_array($_POST) && !empty($_POST)) {
                         $options['data'] = $_POST;
-                    } elseif (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+                    } else {
                         $rawBody = @file_get_contents('php://input', false, null, 0, self::MAX_BODY_STRING_BYTES + 1);
                         if (is_string($rawBody) && $rawBody !== '') {
                             $options['data'] = $rawBody;
@@ -150,14 +207,14 @@ class RequestData
             if (!is_string($name)) {
                 continue;
             }
-            $lower = strtolower(trim($name));
+            $lower = strtolower(str_replace('_', '-', trim($name)));
             if ($lower === '' || isset(self::DROPPED_HEADERS[$lower])) {
                 continue;
             }
             if (!$sendDefaultPii && isset(self::IP_HEADERS[$lower])) {
                 continue;
             }
-            if (preg_match(self::SENSITIVE_HEADER_REGEX, $lower) === 1) {
+            if (self::isSensitiveKey($lower)) {
                 $filteredHeaders[$lower] = '[Filtered]';
                 continue;
             }
@@ -184,7 +241,7 @@ class RequestData
                 $filteredCookies = [];
                 foreach ($options['cookies'] as $k => $v) {
                     $key = Capture::safeStr($k);
-                    if (preg_match(self::SENSITIVE_KEY_REGEX, $key) === 1) {
+                    if (self::isSensitiveKey($key)) {
                         $filteredCookies[$key] = '[Filtered]';
                     } else {
                         $filteredCookies[$key] = Capture::safeStr($v);
@@ -202,7 +259,8 @@ class RequestData
             }
 
             if (array_key_exists('data', $options) && $options['data'] !== null && $options['data'] !== '' && $options['data'] !== []) {
-                $result['data'] = self::scrubBody($options['data'], 0);
+                $contentType = isset($filteredHeaders['content-type']) ? $filteredHeaders['content-type'] : '';
+                $result['data'] = self::scrubTopLevelBody($options['data'], $contentType);
             }
         }
 
@@ -227,7 +285,7 @@ class RequestData
             $eqPos = strpos($pair, '=');
             if ($eqPos === false) {
                 $key = urldecode($pair);
-                if (preg_match(self::SENSITIVE_KEY_REGEX, $key) === 1) {
+                if (self::isSensitiveKey($pair, true) || self::isSensitiveKey($key, true)) {
                     $filtered[] = $pair . '=[Filtered]';
                 } else {
                     $filtered[] = $pair;
@@ -237,8 +295,8 @@ class RequestData
             $rawKey = substr($pair, 0, $eqPos);
             $decodedKey = urldecode($rawKey);
             if (
-                preg_match(self::SENSITIVE_KEY_REGEX, $rawKey) === 1
-                || preg_match(self::SENSITIVE_KEY_REGEX, $decodedKey) === 1
+                self::isSensitiveKey($rawKey, true)
+                || self::isSensitiveKey($decodedKey, true)
             ) {
                 $filtered[] = $rawKey . '=[Filtered]';
             } else {
@@ -248,25 +306,54 @@ class RequestData
         return implode('&', $filtered);
     }
 
+    private static function scrubTopLevelBody($data, $contentType = '')
+    {
+        if (is_array($data)) {
+            return self::scrubBody($data, 0);
+        }
+        if (is_string($data)) {
+            if (strlen($data) > self::MAX_BODY_STRING_BYTES) {
+                return self::UNPARSEABLE_BODY_PLACEHOLDER;
+            }
+            $trimmed = trim($data);
+            if ($trimmed === '') {
+                return self::UNPARSEABLE_BODY_PLACEHOLDER;
+            }
+            if ($trimmed[0] === '{' || $trimmed[0] === '[') {
+                $decoded = json_decode($trimmed, true);
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                    return self::scrubBody($decoded, 1);
+                }
+                return self::UNPARSEABLE_BODY_PLACEHOLDER;
+            }
+            $mime = strtolower(trim(explode(';', (string) $contentType)[0]));
+            $looksFormEncoded = $mime === ''
+                && strpos($trimmed, '=') !== false
+                && preg_match('/^[^=\s<>]+=(?:[^&\s<>]*)(?:&[^=\s<>]+=(?:[^&\s<>]*))*$/', $trimmed) === 1;
+            if ($mime === 'application/x-www-form-urlencoded' || $looksFormEncoded) {
+                $parsed = [];
+                parse_str($trimmed, $parsed);
+                if (is_array($parsed) && !empty($parsed)) {
+                    return self::scrubBody($parsed, 1);
+                }
+            }
+            return self::UNPARSEABLE_BODY_PLACEHOLDER;
+        }
+        return self::UNPARSEABLE_BODY_PLACEHOLDER;
+    }
+
     private static function scrubBody($data, $depth)
     {
         if ($depth >= self::MAX_SCRUB_DEPTH) {
             return is_array($data) ? '[...]' : Capture::truncate(Capture::safeStr($data), self::MAX_BODY_STRING_BYTES);
         }
         if (is_string($data)) {
-            $trimmed = trim($data);
-            if ($trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[')) {
-                $decoded = json_decode($trimmed, true);
-                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                    return self::scrubBody($decoded, $depth + 1);
-                }
-            }
             return Capture::truncate($data, self::MAX_BODY_STRING_BYTES);
         }
         if (is_array($data)) {
             $out = [];
             foreach ($data as $key => $value) {
-                if (is_string($key) && preg_match(self::SENSITIVE_KEY_REGEX, $key) === 1) {
+                if (is_string($key) && self::isSensitiveKey($key)) {
                     $out[$key] = '[Filtered]';
                 } else {
                     $out[$key] = self::scrubBody($value, $depth + 1);

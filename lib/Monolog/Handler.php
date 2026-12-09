@@ -2,6 +2,7 @@
 
 namespace Cronitor\Monolog;
 
+use Cronitor\Capture;
 use Cronitor\Client;
 use Monolog\Handler\AbstractProcessingHandler;
 use Monolog\Logger;
@@ -22,7 +23,7 @@ class Handler extends AbstractProcessingHandler
      */
     protected function write($record): void
     {
-        if ($this->handling) {
+        if ($this->handling || Capture::isCapturing()) {
             return;
         }
         $this->handling = true;

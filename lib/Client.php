@@ -265,7 +265,7 @@ class Client
     public function registerErrorHandlers($options = [])
     {
         try {
-            if ($this->errorHandler !== null) {
+            if ($this->errorHandler !== null && $this->errorHandler->isActive()) {
                 return $this->errorHandler;
             }
             $handler = new ErrorHandler($this, is_array($options) ? $options : []);

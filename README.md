@@ -125,9 +125,9 @@ $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']
 
 `captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent, dropped by a processor/`beforeSend`, or not accepted. Events include chained previous exceptions, non-zero/non-empty exception codes (`mechanism.data.code`), stack frames with five lines of source context, project-relative filenames (`projectRoot`), default `os` and `runtime` contexts, hostname, release, and environment.
 
-When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"`. PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`, so `vars` are absent there).
+When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and still include reflected `vars` unless `captureFrameVars` is set to `false`.
 
-Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB drops frame `vars`, then `breadcrumbs`, then source context, then `extra`, then all but the last 20 frames of each exception.
+Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB trims frame `vars`, `breadcrumbs`, source context, `extra`, `request`, `contexts`, `user`, `tags`, `message`, and then all but the last 20 frames of each exception. If the event still exceeds 900 KB after trimming, it is dropped locally and logged once.
 
 Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by default). Redirects are not followed. After a failed send (connection error, timeout, redirect or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. The first failed send is logged with `error_log`; later failures are silent until a send succeeds. A rejected ingest key (HTTP 401 or 403) is reported once. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
 
@@ -164,7 +164,7 @@ $result = $cronitor->withScope(function (Cronitor\Scope $scope) use ($cronitor) 
 });
 ```
 
-`Cronitor\Scope` also provides `clearBreadcrumbs()`, `setRequest(?array $request)`, and `clear()`. Per-call options merge over the current scope. Scope event processors run before the client's `beforeSend` callback.
+`Cronitor\Scope` also provides `clearBreadcrumbs()`, `setRequest(?array $request)`, and `clear()`. Per-call options merge over the current scope, and combined breadcrumbs are capped to `maxBreadcrumbs` (keeping the most recent). Scope event processors run before the client's `beforeSend` callback; if either throws, the error is logged once and the event is dropped. Nested captures triggered while another capture is running (including via Monolog handlers or `beforeSend`) are dropped to prevent recursion.
 
 ### Automatic Error, Exception, and Fatal Handlers
 
@@ -181,13 +181,13 @@ $handler = $cronitor->registerErrorHandlers([
 ]);
 ```
 
-Calling `registerErrorHandlers()` more than once on the same client is a no-op. Existing PHP error and exception handlers are preserved and delegated to, `@`-silenced errors are skipped, and warning events at the same `(errno, file, line)` are rate-limited to once per 60 seconds per process.
+Calling `registerErrorHandlers()` more than once while active is a no-op; calling it after `$handler->unregister()` registers a fresh handler. `unregister()` only pops PHP's handler stack when Cronitor's handler is still on top, and turns the handler into a pass-through if another handler was installed above it. Existing PHP error and exception handlers are preserved and delegated to, `@`-silenced errors are skipped, and warning events at the same `(errno, file, line)` are rate-limited to once per 60 seconds per process. Because PHP does not expose the `$error_levels` bitmask of a previously registered error handler, Cronitor registers with `E_ALL` and delegates to the previous handler for all levels; returning `false` or `null` from a previous handler lets PHP's standard error handler run. If you use a masked custom error handler, either register it after Cronitor or check `$errno` inside the handler and return `false` for excluded levels.
 
 ### HTTP Request Data and Privacy
 
 Under web SAPIs (anything other than `cli`/`phpdbg`), events automatically attach sanitized request data via `Cronitor\RequestData::fromGlobals()`. Framework integrations can also construct request payloads with `Cronitor\RequestData::build($method, $url, $queryString, $headers, $options)`.
 
-By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and forwarding IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `cf-connecting-ip`, `true-client-ip`) are omitted. `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and `PHP_AUTH_*` headers are always dropped, and sensitive header names, query parameters, cookie names, and body keys are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, filtered/capped request bodies (up to 10 KB per string), IP headers, and `user.ip_address` when unset under a web SAPI.
+Header names are normalized to lowercase with underscores converted to dashes before filtering. By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and client-IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `forwarded-for`, `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, `client-ip`, `x-cluster-client-ip`, `fastly-client-ip`, `x-original-forwarded-for`, `x-forwarded`, `x-envoy-external-address`, `via`, and similar) are omitted. `authorization`, `proxy-authorization`, `cookie`, `cookie2`, `set-cookie`, `set-cookie2`, `x-jwt`, and `PHP_AUTH_*` headers are always dropped, and sensitive keys across frame `vars`, query parameters, cookies, request bodies, headers, and `extra` are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, structured JSON or form-encoded request bodies with sensitive keys filtered (unparseable or truncated raw bodies are replaced with `"[Filtered: unparseable body]"`), IP headers, and `user.ip_address` when unset under a web SAPI.
 
 ### Monolog Integration
 

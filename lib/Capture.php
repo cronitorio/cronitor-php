@@ -23,8 +23,12 @@ class Capture
     const CONTEXT_LINES = 5;
     const MAX_CACHED_SOURCE_FILES = 8;
     const MAX_VAR_STRING_LENGTH = 200;
+    const MAX_VAR_KEY_LENGTH = 100;
     const MAX_VAR_ARRAY_DEPTH = 2;
     const MAX_VAR_ARRAY_ITEMS = 20;
+    const MAX_FRAME_VARS = 50;
+    const MAX_FRAME_VARS_BYTES = 8192;
+    const HANDLEABLE_ERROR_SEVERITIES = E_WARNING | E_NOTICE | E_USER_ERROR | E_USER_WARNING | E_USER_NOTICE | E_RECOVERABLE_ERROR | E_DEPRECATED | E_USER_DEPRECATED | 2048;
 
     const EVENT_LEVELS = [
         'fatal' => 'fatal',
@@ -44,8 +48,16 @@ class Capture
         return self::$captureDepth > 0;
     }
 
+    public static function resetCaptureDepth()
+    {
+        self::$captureDepth = 0;
+    }
+
     public static function captureException(Client $client, $throwable, array $options = [])
     {
+        if (self::$captureDepth > 0) {
+            return null;
+        }
         self::$captureDepth += 1;
         try {
             if (!($throwable instanceof \Throwable)) {
@@ -89,6 +101,9 @@ class Capture
 
     public static function captureMessage(Client $client, $message, array $options = [])
     {
+        if (self::$captureDepth > 0) {
+            return null;
+        }
         self::$captureDepth += 1;
         try {
             if ($message === null) {
@@ -124,6 +139,9 @@ class Capture
 
     public static function captureError(Client $client, $type, $value, array $frames, array $options = [])
     {
+        if (self::$captureDepth > 0) {
+            return null;
+        }
         self::$captureDepth += 1;
         try {
             $credentials = self::credentials($client);
@@ -404,6 +422,9 @@ class Capture
                 $extra[$k] = $v;
             }
         }
+        if (!empty($extra)) {
+            $extra = RequestData::scrubExtra($extra);
+        }
 
         $contexts = self::defaultContexts();
         foreach ($scope->getContexts() as $name => $ctx) {
@@ -470,6 +491,12 @@ class Capture
                         $crumbs[] = $normalized;
                     }
                 }
+            }
+            $maxBreadcrumbs = max(0, (int) $client->maxBreadcrumbs);
+            if ($maxBreadcrumbs === 0) {
+                $crumbs = [];
+            } elseif (count($crumbs) > $maxBreadcrumbs) {
+                $crumbs = array_slice($crumbs, -$maxBreadcrumbs);
             }
             if (!empty($crumbs)) {
                 $event['breadcrumbs'] = ['values' => $crumbs];
@@ -554,6 +581,7 @@ class Capture
                 }
             } catch (\Throwable $e) {
                 $client->logInternalError('Cronitor event processor error: ' . $e->getMessage());
+                return null;
             }
         }
 
@@ -568,6 +596,7 @@ class Capture
                 }
             } catch (\Throwable $e) {
                 $client->logInternalError('Cronitor beforeSend error: ' . $e->getMessage());
+                return null;
             }
         }
 
@@ -637,13 +666,91 @@ class Capture
         $throwLine = $throwable->getLine();
 
         if ($throwable instanceof \ErrorException) {
-            $matchIndex = self::findErrorSiteTraceIndex($trace, $throwFile, $throwLine);
+            $matchIndex = self::findErrorHandlerTraceIndex($throwable, $trace);
             if ($matchIndex !== null) {
                 $trace = array_slice($trace, $matchIndex + 1);
             }
         }
 
         return self::buildFramesFromBacktrace($client, $throwFile, $throwLine, $trace);
+    }
+
+    private static function findErrorHandlerTraceIndex(\ErrorException $throwable, array $trace)
+    {
+        $severity = $throwable->getSeverity();
+        if (($severity & self::HANDLEABLE_ERROR_SEVERITIES) === 0) {
+            return null;
+        }
+
+        $throwFile = $throwable->getFile();
+        $throwLine = $throwable->getLine();
+        $matchIndex = self::findErrorSiteTraceIndex($trace, $throwFile, $throwLine);
+        if ($matchIndex === null) {
+            return null;
+        }
+
+        $hasArgs = false;
+        for ($i = 0; $i <= $matchIndex; $i++) {
+            if (array_key_exists('args', $trace[$i])) {
+                $hasArgs = true;
+                break;
+            }
+        }
+
+        if ($hasArgs) {
+            $message = $throwable->getMessage();
+            for ($i = 0; $i <= $matchIndex; $i++) {
+                if (!isset($trace[$i]['args']) || !is_array($trace[$i]['args'])) {
+                    continue;
+                }
+                $args = $trace[$i]['args'];
+                if (
+                    count($args) >= 4
+                    && is_int($args[0]) && $args[0] === $severity
+                    && is_string($args[1]) && $args[1] === $message
+                    && is_string($args[2]) && $args[2] === $throwFile
+                    && (int) $args[3] === (int) $throwLine
+                ) {
+                    return $matchIndex;
+                }
+            }
+            return null;
+        }
+
+        if (self::isEntryDefinedAt($trace[$matchIndex], $throwFile, (int) $throwLine)) {
+            return null;
+        }
+        return $matchIndex;
+    }
+
+    private static function isEntryDefinedAt(array $entry, $file, $line)
+    {
+        if (!isset($entry['function']) || !is_string($entry['function']) || $entry['function'] === '') {
+            return false;
+        }
+        $fn = $entry['function'];
+        if (strpos($fn, '{closure:') !== false) {
+            return substr($fn, -strlen(':' . $line . '}')) === ':' . $line . '}'
+                && strpos($fn, $file) !== false;
+        }
+        try {
+            $ref = null;
+            if (isset($entry['class']) && is_string($entry['class']) && $entry['class'] !== '') {
+                if (method_exists($entry['class'], $fn)) {
+                    $ref = new \ReflectionMethod($entry['class'], $fn);
+                }
+            } elseif (function_exists($fn)) {
+                $ref = new \ReflectionFunction($fn);
+            }
+            if ($ref !== null && !$ref->isInternal()) {
+                return $ref->getFileName() === $file
+                    && $line >= $ref->getStartLine()
+                    && $line <= $ref->getEndLine();
+            }
+        } catch (\Throwable $e) {
+            return false;
+        }
+        return false;
     }
 
     private static function clientFile()
@@ -655,17 +762,18 @@ class Capture
     {
         $absPath = ($file !== null && $file !== '') ? $file : '[internal]';
         $context = self::sourceContext($absPath, $lineno);
+        $normalizedFunction = self::normalizeFunction($function, $client->projectRoot);
 
         $frame = [
             'filename' => self::displayFilename($absPath, $client->projectRoot),
             'abs_path' => $absPath,
-            'function' => $function,
+            'function' => $normalizedFunction,
             'lineno' => $lineno,
             'colno' => null,
             'context_line' => $context['context_line'],
             'pre_context' => $context['pre_context'],
             'post_context' => $context['post_context'],
-            'in_app' => self::isInApp($absPath, $function),
+            'in_app' => self::isInApp($absPath, $normalizedFunction),
         ];
 
         if ($client->captureFrameVars && $traceEntry !== null) {
@@ -684,7 +792,13 @@ class Capture
             return [];
         }
 
-        $params = self::reflectParameters($entry);
+        $reflected = self::reflectParameters($entry);
+        if ($reflected === null || empty($reflected['params'])) {
+            return [];
+        }
+
+        $params = $reflected['params'];
+        $isInternal = $reflected['internal'];
         $vars = [];
         $variadicName = null;
         $variadicStart = null;
@@ -692,28 +806,50 @@ class Capture
 
         foreach ($params as $pIdx => $param) {
             if ($param->isVariadic()) {
-                $variadicName = $param->getName();
-                $variadicStart = $pIdx;
+                $candidate = $param->getName();
+                if (!$isInternal && is_string($candidate) && $candidate !== '' && $candidate !== '...') {
+                    $variadicName = $candidate;
+                    $variadicStart = $pIdx;
+                } else {
+                    $paramCount = $pIdx;
+                }
                 break;
             }
         }
 
+        $frameBytes = 2;
         $argIndex = 0;
         foreach ($entry['args'] as $arg) {
+            if (count($vars) >= self::MAX_FRAME_VARS) {
+                break;
+            }
+
             if ($variadicName !== null && $argIndex >= $variadicStart) {
                 $offset = $argIndex - $variadicStart;
                 $name = $offset === 0 ? $variadicName : $variadicName . '[' . $offset . ']';
             } elseif ($argIndex < $paramCount) {
                 $name = $params[$argIndex]->getName();
+                if (!is_string($name) || $name === '' || $name === '...') {
+                    $argIndex += 1;
+                    continue;
+                }
             } else {
-                $name = 'param' . $argIndex;
+                break;
             }
 
-            if (preg_match(RequestData::SENSITIVE_KEY_REGEX, $name) === 1) {
-                $vars[$name] = '[Filtered]';
-            } else {
-                $vars[$name] = self::serializeVar($arg, 0);
+            $isSensitive = RequestData::isSensitiveKey($name);
+            $safeName = self::truncate($name, self::MAX_VAR_KEY_LENGTH);
+            $serialized = $isSensitive ? '[Filtered]' : self::serializeVar($arg, 0);
+            $entryBytes = strlen($safeName) + 4 + strlen(Ingest::jsonBytes($serialized));
+            if ($frameBytes + $entryBytes > self::MAX_FRAME_VARS_BYTES) {
+                $serialized = '<truncated>';
+                $entryBytes = strlen($safeName) + 4 + 13;
+                if ($frameBytes + $entryBytes > self::MAX_FRAME_VARS_BYTES) {
+                    break;
+                }
             }
+            $vars[$safeName] = $serialized;
+            $frameBytes += $entryBytes;
             $argIndex += 1;
         }
 
@@ -723,26 +859,28 @@ class Capture
     private static function reflectParameters(array $entry)
     {
         if (!isset($entry['function']) || !is_string($entry['function']) || $entry['function'] === '') {
-            return [];
+            return null;
         }
         $fn = $entry['function'];
         if (strpos($fn, '{closure') !== false || $fn === '__lambda_func') {
-            return [];
+            return null;
         }
         try {
             if (isset($entry['class']) && is_string($entry['class']) && $entry['class'] !== '') {
                 if (method_exists($entry['class'], $fn)) {
-                    return (new \ReflectionMethod($entry['class'], $fn))->getParameters();
+                    $ref = new \ReflectionMethod($entry['class'], $fn);
+                    return ['params' => $ref->getParameters(), 'internal' => $ref->isInternal()];
                 }
-                return [];
+                return null;
             }
             if (function_exists($fn)) {
-                return (new \ReflectionFunction($fn))->getParameters();
+                $ref = new \ReflectionFunction($fn);
+                return ['params' => $ref->getParameters(), 'internal' => $ref->isInternal()];
             }
         } catch (\Throwable $e) {
-            return [];
+            return null;
         }
-        return [];
+        return null;
     }
 
     private static function serializeVar($value, $depth)
@@ -781,8 +919,14 @@ class Capture
                 if ($k !== $count) {
                     $isList = false;
                 }
-                if (is_string($k) && preg_match(RequestData::SENSITIVE_KEY_REGEX, $k) === 1) {
-                    $out[$k] = '[Filtered]';
+                if (is_string($k)) {
+                    $isSensitive = RequestData::isSensitiveKey($k);
+                    $safeKey = self::truncate($k, self::MAX_VAR_KEY_LENGTH);
+                    if ($isSensitive) {
+                        $out[$safeKey] = '[Filtered]';
+                    } else {
+                        $out[$safeKey] = self::serializeVar($v, $depth + 1);
+                    }
                 } else {
                     $out[$k] = self::serializeVar($v, $depth + 1);
                 }
@@ -806,6 +950,56 @@ class Capture
         return '<' . $type . '>';
     }
 
+    private static function normalizeFunction($function, $projectRoot = null)
+    {
+        if (!is_string($function) || strpos($function, '{closure:') === false) {
+            return $function;
+        }
+
+        return preg_replace_callback(
+            '/\{closure:([^{}]+)\}/',
+            function ($matches) use ($projectRoot) {
+                return '{closure:' . self::normalizeClosureTarget($matches[1], $projectRoot) . '}';
+            },
+            $function
+        );
+    }
+
+    private static function normalizeClosureTarget($target, $projectRoot = null)
+    {
+        if (preg_match('/^(.*):(\d+)$/', $target, $parts) !== 1) {
+            return $target;
+        }
+        $path = $parts[1];
+        $line = $parts[2];
+
+        if ($path === '' || substr($path, -1) === ')') {
+            return $target;
+        }
+
+        $isAbsolute = $path[0] === '/'
+            || $path[0] === '\\'
+            || strpos($path, 'phar://') === 0
+            || preg_match('/^[A-Za-z]:[\/\\\\]/', $path) === 1;
+        if (!$isAbsolute) {
+            return $target;
+        }
+
+        $relative = self::displayFilename($path, $projectRoot);
+        $stillAbsolute = $relative === ''
+            || $relative[0] === '/'
+            || $relative[0] === '\\'
+            || strpos($relative, 'phar://') === 0
+            || preg_match('/^[A-Za-z]:[\/\\\\]/', $relative) === 1;
+        if ($stillAbsolute) {
+            $normalized = str_replace('\\', '/', $path);
+            $slashPos = strrpos($normalized, '/');
+            $relative = $slashPos !== false ? substr($normalized, $slashPos + 1) : $normalized;
+        }
+
+        return $relative . ':' . $line;
+    }
+
     private static function formatFunction(array $frame)
     {
         $fn = isset($frame['function']) ? $frame['function'] : '<anonymous>';
@@ -822,24 +1016,50 @@ class Capture
             return $absPath;
         }
 
-        $root = null;
+        $roots = [];
         if (is_string($projectRoot) && $projectRoot !== '') {
             $realRoot = realpath($projectRoot);
-            $root = $realRoot !== false ? $realRoot : rtrim($projectRoot, DIRECTORY_SEPARATOR);
+            if ($realRoot !== false) {
+                $roots[] = $realRoot;
+            }
+            $trimmedRoot = rtrim($projectRoot, '/\\');
+            if ($trimmedRoot !== '' && !in_array($trimmedRoot, $roots, true)) {
+                $roots[] = $trimmedRoot;
+            }
         } else {
             $cwd = getcwd();
             if ($cwd !== false && $cwd !== '') {
                 $realCwd = realpath($cwd);
-                $root = $realCwd !== false ? $realCwd : rtrim($cwd, DIRECTORY_SEPARATOR);
+                if ($realCwd !== false) {
+                    $roots[] = $realCwd;
+                }
+                $trimmedCwd = rtrim($cwd, '/\\');
+                if ($trimmedCwd !== '' && !in_array($trimmedCwd, $roots, true)) {
+                    $roots[] = $trimmedCwd;
+                }
             }
         }
 
-        if ($root !== null && $root !== '') {
+        if (!empty($roots)) {
             $realAbs = realpath($absPath);
-            $comparePath = $realAbs !== false ? $realAbs : $absPath;
-            $prefix = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-            if (strpos($comparePath, $prefix) === 0) {
-                return substr($comparePath, strlen($prefix));
+            $candidates = [];
+            if ($realAbs !== false) {
+                $candidates[] = $realAbs;
+            }
+            if (!in_array($absPath, $candidates, true)) {
+                $candidates[] = $absPath;
+            }
+            foreach ($roots as $root) {
+                $prefix = rtrim($root, '/\\') . DIRECTORY_SEPARATOR;
+                $altPrefix = rtrim($root, '/\\') . '/';
+                foreach ($candidates as $comparePath) {
+                    if (strpos($comparePath, $prefix) === 0) {
+                        return substr($comparePath, strlen($prefix));
+                    }
+                    if ($altPrefix !== $prefix && strpos($comparePath, $altPrefix) === 0) {
+                        return substr($comparePath, strlen($altPrefix));
+                    }
+                }
             }
         }
         return $absPath;

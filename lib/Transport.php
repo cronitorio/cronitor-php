@@ -14,6 +14,7 @@ class Transport
     private $reportedRejectedKey = false;
     private $reportedMissingKey = false;
     private $reportedInvalidKey = false;
+    private $reportedOversize = false;
 
     public function __construct($send = null)
     {
@@ -41,6 +42,20 @@ class Transport
             }
 
             $payload = Ingest::eventBytes($event);
+            if ($payload === null) {
+                $this->dropped += 1;
+                if (!$this->reportedOversize) {
+                    $this->reportedOversize = true;
+                    \error_log(
+                        sprintf(
+                            'Cronitor dropped an event that exceeded %d KB even after trimming.',
+                            (int) (Ingest::MAX_EVENT_BYTES / 1024)
+                        ),
+                        0
+                    );
+                }
+                return false;
+            }
             $envelope = Ingest::eventEnvelope($payload, $event['event_id'], null, $credentials['publicDsn']);
             return $this->deliver($credentials['url'], $credentials['ingestKey'], $envelope, $timeout);
         } catch (\Throwable $e) {

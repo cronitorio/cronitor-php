@@ -124,6 +124,27 @@ final class ErrorHandlerTest extends TestBase
         $this->assertSame('second', $outer['breadcrumbs']['values'][0]['message']);
         $this->assertSame('warning', $outer['breadcrumbs']['values'][0]['level']);
         $this->assertSame('third', $outer['breadcrumbs']['values'][1]['message']);
+
+        // Re-entrant capture from beforeSend is dropped without recursion; outer event still sends.
+        $reentrantClient = null;
+        list($reentrantClient, $reentrantRecorded) = $this->makeRecorderClient([
+            'beforeSend' => function (array $event) use (&$reentrantClient) {
+                $reentrantClient->captureMessage('nested from beforeSend');
+                return $event;
+            },
+        ]);
+        $this->assertNotNull($reentrantClient->captureException(new \RuntimeException('outer')));
+        $this->assertCount(1, $reentrantRecorded);
+        $this->assertSame('outer', $this->decodeEnvelope($reentrantRecorded[0]['body'])['payload']['exception']['values'][0]['value']);
+
+        // Throwing beforeSend fails closed and drops the event.
+        list($throwingClient, $throwingRecorded) = $this->makeRecorderClient([
+            'beforeSend' => function () {
+                throw new \RuntimeException('scrubber failed');
+            },
+        ]);
+        $this->assertNull($throwingClient->captureMessage('should drop'));
+        $this->assertCount(0, $throwingRecorded);
     }
 
     public function testErrorHandlerWarningTopFrameRateLimitAndNoticeBreadcrumbs()
@@ -271,6 +292,24 @@ final class ErrorHandlerTest extends TestBase
 
         $pdoEvent = $this->decodeEnvelope($recorded[2]['body'])['payload'];
         $this->assertSame('23000', $pdoEvent['exception']['values'][0]['mechanism']['data']['code']);
+
+        // Closure arguments must not be emitted as unfiltered param0/param1.
+        $closureEx = null;
+        $closure = function ($username, $password) {
+            throw new \RuntimeException('closure failure');
+        };
+        try {
+            $closure('alice', 'hunter2-closure');
+        } catch (\RuntimeException $e) {
+            $closureEx = $e;
+        }
+        $client->captureException($closureEx);
+        $closurePayload = $this->decodeEnvelope($recorded[3]['body'])['payload'];
+        foreach ($closurePayload['exception']['values'][0]['stacktrace']['frames'] as $frame) {
+            if (strpos((string) $frame['function'], '{closure') !== false) {
+                $this->assertArrayNotHasKey('vars', $frame);
+            }
+        }
     }
 
     public function testRequestDataPrivacyDefaultsAndSendDefaultPii()
@@ -289,6 +328,12 @@ final class ErrorHandlerTest extends TestBase
             'HTTP_X_CSRF_TOKEN' => 'csrf_456',
             'HTTP_X_FORWARDED_FOR' => '203.0.113.5',
             'HTTP_X_REAL_IP' => '203.0.113.5',
+            'HTTP_X_CLIENT_IP' => '203.0.113.6',
+            'HTTP_CLIENT_IP' => '203.0.113.7',
+            'HTTP_FASTLY_CLIENT_IP' => '203.0.113.8',
+            'HTTP_VIA' => '1.1 203.0.113.9',
+            'HTTP_COOKIE2' => '$Version=1; sid=abc',
+            'HTTP_X_JWT' => 'eyJ.payload.sig',
             'REMOTE_ADDR' => '198.51.100.10',
             'PHP_AUTH_USER' => 'admin',
             'PHP_AUTH_PW' => 'supersecret',
@@ -303,12 +348,23 @@ final class ErrorHandlerTest extends TestBase
         $this->assertSame('[Filtered]', $defaultData['headers']['x-api-key']);
         $this->assertSame('[Filtered]', $defaultData['headers']['x-csrf-token']);
 
-        foreach (['authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'php-auth-pw', 'php-auth-user', 'php-auth-digest', 'x-forwarded-for', 'x-real-ip'] as $absent) {
+        foreach ([
+            'authorization', 'proxy-authorization', 'cookie', 'cookie2', 'set-cookie',
+            'php-auth-pw', 'php-auth-user', 'php-auth-digest', 'x-jwt',
+            'x-forwarded-for', 'x-real-ip', 'x-client-ip', 'client-ip', 'fastly-client-ip', 'via',
+        ] as $absent) {
             $this->assertArrayNotHasKey($absent, $defaultData['headers']);
         }
         $this->assertArrayNotHasKey('cookies', $defaultData);
         $this->assertArrayNotHasKey('data', $defaultData);
         $this->assertArrayNotHasKey('env', $defaultData);
+
+        $underscoreHeaders = RequestData::build('GET', 'https://shop.example.com/', '', [
+            'X_FORWARDED_FOR' => '203.0.113.5',
+            'Set_Cookie' => 'a=b',
+            'HOST' => 'shop.example.com',
+        ], ['sendDefaultPii' => false]);
+        $this->assertSame(['host' => 'shop.example.com'], $underscoreHeaders['headers']);
 
         $piiData = RequestData::build('POST', 'https://shop.example.com/checkout?token=abc', '', [
             'Authorization' => 'Bearer nope',

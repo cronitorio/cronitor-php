@@ -23,7 +23,7 @@ class BreadcrumbHandler extends AbstractProcessingHandler
      */
     protected function write($record): void
     {
-        if ($this->handling) {
+        if ($this->handling || Capture::isCapturing()) {
             return;
         }
         $this->handling = true;

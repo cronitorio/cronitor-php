@@ -79,6 +79,11 @@ class ErrorHandler
         self::$rateLimit = [];
     }
 
+    public function isActive()
+    {
+        return $this->active;
+    }
+
     public function register()
     {
         if ($this->active) {
@@ -93,15 +98,18 @@ class ErrorHandler
                 $this->exceptionHandlerRegistered = true;
             }
             if ($this->registerErrors && !$this->errorHandlerRegistered) {
-                $this->previousErrorHandler = set_error_handler([$this, 'handleError']);
+                $this->previousErrorHandler = set_error_handler([$this, 'handleError'], E_ALL);
                 $this->errorHandlerRegistered = true;
             }
-            if ($this->registerFatal && !$this->fatalHandlerRegistered) {
+            if ($this->registerFatal) {
+                self::preloadFatalPathClasses();
                 if ($this->reservedMemoryBytes > 0) {
                     $this->reservedMemory = str_repeat('x', $this->reservedMemoryBytes);
                 }
-                register_shutdown_function([$this, 'handleShutdown']);
-                $this->fatalHandlerRegistered = true;
+                if (!$this->fatalHandlerRegistered) {
+                    register_shutdown_function([$this, 'handleShutdown']);
+                    $this->fatalHandlerRegistered = true;
+                }
             }
         } catch (\Throwable $e) {
             $this->logInternalError('Cronitor could not register error handlers: ' . $e->getMessage());
@@ -115,13 +123,11 @@ class ErrorHandler
         $this->active = false;
         $this->reservedMemory = null;
 
-        if ($this->errorHandlerRegistered) {
-            restore_error_handler();
+        if ($this->errorHandlerRegistered && $this->restoreErrorHandlerIfTop()) {
             $this->errorHandlerRegistered = false;
             $this->previousErrorHandler = null;
         }
-        if ($this->exceptionHandlerRegistered) {
-            restore_exception_handler();
+        if ($this->exceptionHandlerRegistered && $this->restoreExceptionHandlerIfTop()) {
             $this->exceptionHandlerRegistered = false;
             $this->previousExceptionHandler = null;
         }
@@ -132,6 +138,22 @@ class ErrorHandler
      */
     public function handleException($throwable)
     {
+        if (!$this->active) {
+            if ($this->previousExceptionHandler !== null) {
+                call_user_func($this->previousExceptionHandler, $throwable);
+                return;
+            }
+            if ($this->exceptionHandlerRegistered && $this->restoreExceptionHandlerIfTop()) {
+                $this->exceptionHandlerRegistered = false;
+            }
+            if ($throwable instanceof \Throwable) {
+                throw $throwable;
+            }
+            return;
+        }
+
+        $this->skipShutdown = true;
+
         if (self::$handlingDepth === 0 && !Capture::isCapturing() && $throwable instanceof \Throwable) {
             self::$handlingDepth += 1;
             try {
@@ -155,9 +177,7 @@ class ErrorHandler
             return;
         }
 
-        $this->skipShutdown = true;
-        if ($this->exceptionHandlerRegistered) {
-            restore_exception_handler();
+        if ($this->exceptionHandlerRegistered && $this->restoreExceptionHandlerIfTop()) {
             $this->exceptionHandlerRegistered = false;
         }
         try {
@@ -190,7 +210,8 @@ class ErrorHandler
         }
 
         if ($this->previousErrorHandler !== null) {
-            return call_user_func($this->previousErrorHandler, $errno, $errstr, $errfile, $errline);
+            $result = call_user_func($this->previousErrorHandler, $errno, $errstr, $errfile, $errline);
+            return ($result === false || $result === null) ? false : $result;
         }
 
         return false;
@@ -205,9 +226,14 @@ class ErrorHandler
         }
 
         $error = error_get_last();
-        if (!is_array($error) || !isset($error['type'])) {
+        if (!is_array($error) || !isset($error['type']) || !($error['type'] & self::FATAL_ERRORS)) {
             return;
         }
+
+        $this->raiseMemoryLimitForOom(isset($error['message']) ? (string) $error['message'] : '');
+
+        self::$handlingDepth = 0;
+        Capture::resetCaptureDepth();
 
         $this->handleFatalError($error);
     }
@@ -225,6 +251,8 @@ class ErrorHandler
         $file = isset($error['file']) ? (string) $error['file'] : '';
         $line = isset($error['line']) ? (int) $error['line'] : 0;
 
+        $this->raiseMemoryLimitForOom($message);
+
         if (
             $this->lastHandledError !== null
             && $this->lastHandledError[0] === $type
@@ -241,14 +269,6 @@ class ErrorHandler
 
         self::$handlingDepth += 1;
         try {
-            if (preg_match(self::OOM_REGEX, $message, $matches) === 1) {
-                $currentLimit = (int) $matches[1];
-                $newLimit = $currentLimit + self::OOM_MEMORY_INCREASE;
-                if ($newLimit > memory_get_usage(true)) {
-                    @ini_set('memory_limit', (string) $newLimit);
-                }
-            }
-
             $frame = Capture::buildSingleFrame($this->client, $file, $line, null);
             Capture::captureError(
                 $this->client,
@@ -267,6 +287,51 @@ class ErrorHandler
         } finally {
             self::$handlingDepth -= 1;
         }
+    }
+
+    private static function preloadFatalPathClasses()
+    {
+        class_exists(Capture::class);
+        class_exists(FatalError::class);
+        class_exists(Ingest::class);
+        class_exists(RequestData::class);
+        class_exists(Transport::class);
+        class_exists(HttpClient::class);
+        class_exists(Scope::class);
+    }
+
+    private function raiseMemoryLimitForOom($message)
+    {
+        if (strpos($message, 'Allowed memory size of ') !== 0) {
+            return;
+        }
+        if (preg_match(self::OOM_REGEX, $message, $matches) === 1) {
+            $currentLimit = (int) $matches[1];
+            $newLimit = max($currentLimit, memory_get_usage(true)) + self::OOM_MEMORY_INCREASE;
+            @ini_set('memory_limit', (string) $newLimit);
+        }
+    }
+
+    private function restoreErrorHandlerIfTop()
+    {
+        $current = set_error_handler(null);
+        restore_error_handler();
+        if ($current === [$this, 'handleError']) {
+            restore_error_handler();
+            return true;
+        }
+        return false;
+    }
+
+    private function restoreExceptionHandlerIfTop()
+    {
+        $current = set_exception_handler(null);
+        restore_exception_handler();
+        if ($current === [$this, 'handleException']) {
+            restore_exception_handler();
+            return true;
+        }
+        return false;
     }
 
     private function recordPhpError($errno, $errstr, $errfile, $errline)
