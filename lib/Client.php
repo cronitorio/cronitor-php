@@ -29,8 +29,8 @@ class Client
     public $errorApps;
     public $errorGroups;
 
-    private static $capturedWeakMap = null;
-    private static $capturedThrowables = [];
+    private $capturedWeakMap = null;
+    private $capturedThrowables = [];
 
     private $transport;
     private $jobStack = [];
@@ -309,7 +309,8 @@ class Client
     }
 
     /**
-     * Records that a throwable was captured process-wide, so no client sends it a second time.
+     * Records that this client captured a throwable, so it does not send it a second time.
+     * Another client (another error app) is not affected.
      * Uses WeakMap on PHP 8+, with a bounded WeakReference/array fallback on PHP 7.x.
      */
     public function rememberCaptured($throwable)
@@ -318,28 +319,28 @@ class Client
             return;
         }
         if (class_exists('WeakMap', false)) {
-            if (self::$capturedWeakMap === null) {
-                self::$capturedWeakMap = new \WeakMap();
+            if ($this->capturedWeakMap === null) {
+                $this->capturedWeakMap = new \WeakMap();
             }
-            self::$capturedWeakMap[$throwable] = true;
+            $this->capturedWeakMap[$throwable] = true;
             return;
         }
         if ($this->wasCaptured($throwable)) {
             return;
         }
         if (class_exists('WeakReference', false)) {
-            self::$capturedThrowables = array_values(array_filter(
-                self::$capturedThrowables,
+            $this->capturedThrowables = array_values(array_filter(
+                $this->capturedThrowables,
                 function ($entry) {
                     return !($entry instanceof \WeakReference) || $entry->get() !== null;
                 }
             ));
-            self::$capturedThrowables[] = \WeakReference::create($throwable);
+            $this->capturedThrowables[] = \WeakReference::create($throwable);
         } else {
-            self::$capturedThrowables[] = $throwable;
+            $this->capturedThrowables[] = $throwable;
         }
-        if (count(self::$capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
-            array_shift(self::$capturedThrowables);
+        if (count($this->capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
+            array_shift($this->capturedThrowables);
         }
     }
 
@@ -349,9 +350,9 @@ class Client
             return false;
         }
         if (class_exists('WeakMap', false)) {
-            return self::$capturedWeakMap !== null && isset(self::$capturedWeakMap[$throwable]);
+            return $this->capturedWeakMap !== null && isset($this->capturedWeakMap[$throwable]);
         }
-        foreach (self::$capturedThrowables as $entry) {
+        foreach ($this->capturedThrowables as $entry) {
             $captured = $entry instanceof \WeakReference ? $entry->get() : $entry;
             if ($captured === $throwable) {
                 return true;

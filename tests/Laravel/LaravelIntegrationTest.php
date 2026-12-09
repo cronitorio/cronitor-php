@@ -106,14 +106,16 @@ class LaravelIntegrationTest extends TestCase
         $this->assertSame('warning', $this->decodeEvent($this->sent[2]['body'])['level']);
         $this->assertSame('fatal', $this->decodeEvent($this->sent[3]['body'])['level']);
 
-        // Process-wide dedupe across independent Client instances and the handler.
+        // Dedupe is per client: another client (another error app) sends the same throwable, and the
+        // application's client sends it once, whether it comes from a direct call or from the handler.
         $standaloneClient = new Client(null, ['ingestKey' => 'ing_other_client']);
         $this->attachRecorderTransport($standaloneClient);
-        $sharedException = new RuntimeException('captured once across clients');
+        $sharedException = new RuntimeException('captured once per client');
         $this->assertNotNull($standaloneClient->captureException($sharedException));
-        $this->assertNull($this->app->make(Client::class)->captureException($sharedException));
+        $this->assertNull($standaloneClient->captureException($sharedException));
+        $this->assertNotNull($this->app->make(Client::class)->captureException($sharedException));
         $handler->report($sharedException);
-        $this->assertCount(5, $this->sent);
+        $this->assertCount(6, $this->sent);
     }
 
     public function testFailedQueueJobAndScheduledTaskProduceSingleEventWithContext(): void
