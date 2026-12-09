@@ -4,6 +4,7 @@ namespace Cronitor\Laravel\Scheduler;
 
 use Cronitor\Capture;
 use Cronitor\Laravel\Telemetry\TelemetryEmitter;
+use Illuminate\Console\Application as Artisan;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskStarting;
@@ -137,17 +138,32 @@ class ScheduledTaskTelemetrySubscriber
             }
 
             if ($event->exception instanceof Throwable) {
-                $this->telemetry->captureException(
-                    $event->exception,
-                    $resolved['key'],
-                    $series,
-                    'cronitor.laravel.scheduler',
-                    [
-                        'contexts' => [
-                            'schedule' => $this->scheduleContextPayload($resolved),
-                        ],
-                    ]
-                );
+                $options = [
+                    'contexts' => [
+                        'schedule' => $this->scheduleContextPayload($resolved),
+                    ],
+                ];
+
+                // $alreadyPinged: the exception is the framework's "failed with exit code" one.
+                if ($alreadyPinged && $this->runsArtisan($event->task)) {
+                    // The command ran in a child process of this application, which reported its own
+                    // exception. Remember this one, so the exception handler does not send it either.
+                    $this->markAsCaptured($event->exception);
+                } else {
+                    if ($alreadyPinged) {
+                        // Its only in-app frame is the artisan script: without the monitor key every
+                        // failing command of the application would share one group.
+                        $options['fingerprint'] = ['{{ default }}', $resolved['key']];
+                    }
+
+                    $this->telemetry->captureException(
+                        $event->exception,
+                        $resolved['key'],
+                        $series,
+                        'cronitor.laravel.scheduler',
+                        $options
+                    );
+                }
             }
 
             unset($this->seriesByToken[$token], $this->startedAtByToken[$token], $this->exitCodeFailures[$token]);
@@ -214,6 +230,31 @@ class ScheduledTaskTelemetrySubscriber
         }
 
         return $task->exitCode;
+    }
+
+    /**
+     * True for a task made with $schedule->command(): an artisan command of this application.
+     */
+    private function runsArtisan(object $task): bool
+    {
+        if (!isset($task->command) || !is_string($task->command) || !class_exists(Artisan::class)) {
+            return false;
+        }
+
+        try {
+            $prefix = trim(Artisan::formatCommandString(''));
+        } catch (Throwable) {
+            return false;
+        }
+
+        return $prefix !== '' && str_starts_with(ltrim($task->command), $prefix);
+    }
+
+    private function markAsCaptured(Throwable $exception): void
+    {
+        if ($this->telemetry->hasClient() || $this->telemetry->hasIngestKey()) {
+            $this->telemetry->client()->rememberCaptured($exception);
+        }
     }
 
     private function token(object $task): string
