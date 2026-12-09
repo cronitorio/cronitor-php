@@ -21,6 +21,14 @@ class QueueTelemetrySubscriber
     private array $startedAt = [];
 
     /**
+     * Series of attempts that threw without having failed. One that is released for retry gets neither
+     * JobProcessed nor JobFailed, so its start time is dropped when the next job starts or the worker loops.
+     *
+     * @var array<int, string>
+     */
+    private array $thrownSeries = [];
+
+    /**
      * One entry per job scope that is open, innermost last. A job can run another job inside itself
      * (dispatchSync, the sync connection), so one flag is not enough.
      *
@@ -57,6 +65,7 @@ class QueueTelemetrySubscriber
     {
         try {
             $this->popEndedJobScopes();
+            $this->forgetThrownAttempts();
 
             $context = $this->context($event);
             if ($this->shouldIgnore($context)) {
@@ -160,6 +169,9 @@ class QueueTelemetrySubscriber
                 return;
             }
 
+            // Not cleared here: on the sync connection JobFailed follows and needs it for the duration.
+            $this->thrownSeries[] = $this->context($event)['series'];
+
             // The job will be retried, so no JobProcessed or JobFailed follows. The worker reports the
             // exception after this event, and that report needs the job's scope: keep it, and end it
             // when the next job starts (or on Looping).
@@ -175,11 +187,22 @@ class QueueTelemetrySubscriber
     public function handleLooping(object $event): void
     {
         $this->popJobScopesFrom(0);
+        $this->forgetThrownAttempts();
     }
 
     public function handleWorkerStopping(object $event): void
     {
         $this->popJobScopesFrom(0);
+        $this->forgetThrownAttempts();
+    }
+
+    private function forgetThrownAttempts(): void
+    {
+        foreach ($this->thrownSeries as $series) {
+            unset($this->startedAt[$series]);
+        }
+
+        $this->thrownSeries = [];
     }
 
     private function pushJobScope(array $context, $job): void
