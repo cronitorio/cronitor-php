@@ -159,6 +159,32 @@ final class MonitorTest extends TestBase
         $this->assertEquals($data, $this->monitor->getData());
     }
 
+    public function testMonitorDataIsADeclaredProperty()
+    {
+        // A dynamic property is deprecated since PHP 8.2: under an errors-to-exceptions handler put(),
+        // setData() and getData() threw into the application.
+        test::double('Cronitor\HttpClient', ['put' => [
+            'code' => 200,
+            'content' => "{\"monitors\": [{\"key\": \"$this->key\", \"name\": \"Nightly\"}]}",
+        ]]);
+        $previousReporting = error_reporting(E_ALL);
+        set_error_handler(function ($severity, $message, $file, $line) {
+            throw new \ErrorException($message, 0, $severity, $file, $line);
+        });
+        try {
+            $monitor = \Cronitor\Monitor::put($this->apiKey, $this->apiVersion, ['key' => $this->key]);
+            $this->assertTrue($this->monitor->setData(['name' => 'Hourly']));
+        } finally {
+            restore_error_handler();
+            error_reporting($previousReporting);
+        }
+
+        $this->assertSame('Nightly', $monitor->data['name']);
+        $this->assertSame('Nightly', $monitor->getData()['name']);
+        $this->assertSame(['name' => 'Hourly'], $this->monitor->getData());
+        $this->assertTrue((new \ReflectionProperty(\Cronitor\Monitor::class, 'data'))->isPublic());
+    }
+
     public function testOk()
     {
         $mockResponse = [

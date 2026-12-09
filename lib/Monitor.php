@@ -13,6 +13,7 @@ class Monitor
     public $apiVersion;
     public $key;
     public $env;
+    public $data;
 
     private $monitorClient;
     private $client;
