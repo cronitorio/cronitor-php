@@ -10,7 +10,7 @@
          stopOnFailure="false"
 >
     <testsuites>
-        <testsuite name="Package Test Suite">
+        <testsuite name="core">
             <directory suffix="Test.php">./tests/</directory>
         </testsuite>
     </testsuites>

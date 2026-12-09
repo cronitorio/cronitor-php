@@ -3,39 +3,140 @@ name: Test
 on:
   push:
     branches: [master]
+  # No branch filter: stacked pull requests (whose base is another feature branch) get CI too.
+  # Branch pushes are not built a second time, only master is.
   pull_request:
-    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COMPOSER_NO_INTERACTION: 1
 
 jobs:
   build:
+    # The check names "build (8.2)" to "build (8.6)" are kept as they were: branch protection may require them.
+    name: build (${{ matrix.php-version }}${{ matrix.dependencies != 'highest' && format(', {0}', matrix.dependencies) || '' }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         php-version: ['8.2', '8.3', '8.4', '8.5', '8.6']
+        dependencies: [highest]
+        include:
+          # The lowest versions composer.json allows, on the lowest PHP the test tools run on.
+          - php-version: '8.2'
+            dependencies: lowest
+          # Monolog 2 (the default resolution picks Monolog 3).
+          - php-version: '8.2'
+            dependencies: monolog-2
+            test-command: vendor/bin/phpunit --testsuite core
+          # "--testsuite core" leaves out the framework integration suites (tests/Laravel, where the tree
+          # has it). The default dev tree can only resolve Laravel 10 (AspectMock pins PHPUnit 9 and
+          # Symfony 6), and Laravel 10 supports PHP 8.1 to 8.3. The framework suites have their own
+          # workflow, which pairs each framework version with the PHP versions it supports.
+          - php-version: '8.4'
+            dependencies: highest
+            test-command: vendor/bin/phpunit --testsuite core
+          - php-version: '8.5'
+            dependencies: highest
+            test-command: vendor/bin/phpunit --testsuite core
+          - php-version: '8.6'
+            dependencies: highest
+            test-command: vendor/bin/phpunit --testsuite core
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install PHP
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php-version }}
+          extensions: curl, json, zlib, mbstring
+          coverage: none
 
-      - name: Validate composer.json and composer.lock
+      - name: Validate composer.json
         run: composer validate --strict
 
-      - name: Cache Composer packages
+      - name: Get Composer cache directory
         id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      # composer.lock is not committed, so the cache holds downloads (not vendor/) and is keyed on composer.json.
+      - name: Cache Composer downloads
         uses: actions/cache@v6
         with:
-          path: vendor
-          key: ${{ runner.os }}-php-${{ matrix.php-version }}-${{ hashFiles('**/composer.lock') }}
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ matrix.php-version }}-${{ matrix.dependencies }}-${{ hashFiles('composer.json') }}
           restore-keys: |
-            ${{ runner.os }}-php-${{ matrix.php-version }}-
+            composer-${{ runner.os }}-${{ matrix.php-version }}-${{ matrix.dependencies }}-
+
+      # Laravel 10 needs Monolog 3, so this leg drops the Laravel test bench (a no-op where it is not required).
+      - name: Select Monolog 2
+        if: matrix.dependencies == 'monolog-2'
+        run: |
+          composer remove --dev --no-update orchestra/testbench
+          composer require --dev --no-update "monolog/monolog:^2.0"
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress
+        run: composer update --prefer-dist --no-progress ${{ matrix.dependencies == 'lowest' && '--prefer-lowest --prefer-stable' || '' }}
+
+      - name: Show resolved versions
+        run: composer show --direct
 
       - name: Run test suite
-        run: composer run-script test
+        run: ${{ matrix.test-command || 'composer run-script test' }}
+
+      - name: End-to-end smoke test (local sink)
+        run: php .github/scripts/smoke.php
+
+  minimum-php:
+    # composer.json allows PHP >= 7.2.5, but the PHPUnit suite needs 8.2. This job checks that the
+    # package installs, parses and captures on the old runtimes, through a consumer project.
+    name: PHP ${{ matrix.php-version }} (lint, install, smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['7.2', '7.3', '7.4', '8.0', '8.1']
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: curl, json, zlib
+          coverage: none
+
+      - name: Lint
+        run: bash .github/scripts/lint.sh
+
+      - name: Install into a consumer project (no dev dependencies)
+        run: |
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          composer init --name=ci/consumer --no-interaction
+          composer config repositories.sdk "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE\", \"options\": {\"symlink\": false}}"
+          composer require --no-progress "cronitor/cronitor-php:*@dev"
+          composer show
+
+      - name: End-to-end smoke test (local sink)
+        run: SMOKE_AUTOLOAD="$RUNNER_TEMP/consumer/vendor/autoload.php" php .github/scripts/smoke.php
+
+      - name: End-to-end smoke test with Monolog 2
+        run: |
+          (cd "$RUNNER_TEMP/consumer" && composer require --no-progress "monolog/monolog:^2.0")
+          SMOKE_AUTOLOAD="$RUNNER_TEMP/consumer/vendor/autoload.php" php .github/scripts/smoke.php
