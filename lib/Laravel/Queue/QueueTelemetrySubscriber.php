@@ -312,7 +312,7 @@ class QueueTelemetrySubscriber
             }
         }
 
-        return spl_object_hash($job);
+        return (string) spl_object_id($job);
     }
 
     private function finishDuration(string $series): ?float

@@ -173,7 +173,7 @@ class ScheduledTaskTelemetrySubscriber
 
     private function token(object $task): string
     {
-        return spl_object_hash($task);
+        return (string) spl_object_id($task);
     }
 
     private function truncateMessage(string $message): string
