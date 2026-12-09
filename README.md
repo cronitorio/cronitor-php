@@ -81,6 +81,11 @@ $cronitor = new Cronitor\Client(null, [
     'ingestKey' => '<ingest_key>',                         // or CRONITOR_INGEST_KEY
     // 'ingestUrl' => 'https://cronitor.link', // optional, or CRONITOR_INGEST_URL
     'release' => '2.4.1',                                  // or CRONITOR_RELEASE
+    // 'projectRoot' => '/var/www/app',                    // defaults to Composer project root
+    // 'maxBreadcrumbs' => 100,                            // ring buffer size per scope
+    // 'sendDefaultPii' => false,                          // include cookies, body, client IPs
+    // 'captureFrameVars' => true,                         // include reflected call arguments
+    // 'beforeSend' => function (array $event) { return $event; }, // return null to drop
 ]);
 ```
 
@@ -95,7 +100,13 @@ try {
         'level' => 'error',
         'tags' => ['region' => 'us-east-1'],
         'extra' => ['batch' => 42],
+        'user' => ['id' => '42', 'email' => 'ops@example.com'],
+        'contexts' => ['order' => ['id' => 9812]],
+        'transaction' => 'POST /orders/import',
+        'logger' => 'orders',
         'fingerprint' => ['import-orders', 'timeout'],
+        // 'request' => $customRequest,
+        // 'breadcrumbs' => false, // omit breadcrumbs for this event
     ]);
 }
 
@@ -112,11 +123,85 @@ $monitor->captureException($e);
 $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']);
 ```
 
-`captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent or not accepted (for example when `ingestKey` is not configured or the ingest host cannot be reached). Events include chained previous exceptions, stack frames with five lines of source context, hostname, release, and environment. Local variables and trace arguments are never sent. `fingerprint` accepts a string or an array of strings for custom grouping.
+`captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent, dropped by a processor/`beforeSend`, or not accepted. Events include chained previous exceptions, non-zero/non-empty exception codes (`mechanism.data.code`), stack frames with five lines of source context, project-relative filenames (`projectRoot`), default `os` and `runtime` contexts, hostname, release, and environment.
 
-Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB loses its source context, then `extra`, then all but the last 20 frames of each exception.
+When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"`. PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`, so `vars` are absent there).
+
+Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB drops frame `vars`, then `breadcrumbs`, then source context, then `extra`, then all but the last 20 frames of each exception.
 
 Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by default). Redirects are not followed. After a failed send (connection error, timeout, redirect or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. The first failed send is logged with `error_log`; later failures are silent until a send succeeds. A rejected ingest key (HTTP 401 or 403) is reported once. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
+
+### Scope, Breadcrumbs, and Event Processors
+
+Attach shared context to the client's current `Cronitor\Scope`, or isolate changes to a single call with `withScope`:
+
+```php
+$cronitor->setUser(['id' => 'user_123']);
+$cronitor->setTag('region', 'us-east-1');
+$cronitor->setTags(['service' => 'billing']);
+$cronitor->setContext('plan', ['tier' => 'enterprise']);
+$cronitor->setExtra('worker', 'queue-1');
+$cronitor->setTransaction('POST /checkout');
+$cronitor->addBreadcrumb([
+    'category' => 'http',
+    'message' => 'Called payment gateway',
+    'level' => 'info',
+    'data' => ['status' => 200],
+]);
+
+$cronitor->configureScope(function (Cronitor\Scope $scope) {
+    $scope->removeTag('temporary');
+    $scope->addEventProcessor(function (array $event) {
+        // Modify or return null to drop the event
+        return $event;
+    });
+});
+
+$result = $cronitor->withScope(function (Cronitor\Scope $scope) use ($cronitor) {
+    $scope->setTag('step', 'charge');
+    $cronitor->captureMessage('Scoped event');
+    return true;
+});
+```
+
+`Cronitor\Scope` also provides `clearBreadcrumbs()`, `setRequest(?array $request)`, and `clear()`. Per-call options merge over the current scope. Scope event processors run before the client's `beforeSend` callback.
+
+### Automatic Error, Exception, and Fatal Handlers
+
+Call `$cronitor->registerErrorHandlers()` once at bootstrap to capture uncaught exceptions, PHP warnings, notices/deprecations (as breadcrumbs), and fatal/out-of-memory shutdown errors (`Cronitor\FatalError`):
+
+```php
+$handler = $cronitor->registerErrorHandlers([
+    'exceptions' => true,
+    'errors' => true,
+    'fatal' => true,
+    'reservedMemory' => 16384, // bytes reserved for OOM shutdown handling
+    'warningsAsEvents' => E_WARNING | E_USER_WARNING | E_CORE_WARNING | E_COMPILE_WARNING | E_RECOVERABLE_ERROR,
+    'noticesAsBreadcrumbs' => E_NOTICE | E_USER_NOTICE | E_DEPRECATED | E_USER_DEPRECATED,
+]);
+```
+
+Calling `registerErrorHandlers()` more than once on the same client is a no-op. Existing PHP error and exception handlers are preserved and delegated to, `@`-silenced errors are skipped, and warning events at the same `(errno, file, line)` are rate-limited to once per 60 seconds per process.
+
+### HTTP Request Data and Privacy
+
+Under web SAPIs (anything other than `cli`/`phpdbg`), events automatically attach sanitized request data via `Cronitor\RequestData::fromGlobals()`. Framework integrations can also construct request payloads with `Cronitor\RequestData::build($method, $url, $queryString, $headers, $options)`.
+
+By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and forwarding IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `cf-connecting-ip`, `true-client-ip`) are omitted. `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, and `PHP_AUTH_*` headers are always dropped, and sensitive header names, query parameters, cookie names, and body keys are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, filtered/capped request bodies (up to 10 KB per string), IP headers, and `user.ip_address` when unset under a web SAPI.
+
+### Monolog Integration
+
+If `monolog/monolog` (`^2.0|^3.0`) is installed, use `Cronitor\Monolog\Handler` to send log records and exceptions to Cronitor and `Cronitor\Monolog\BreadcrumbHandler` to record log entries as scope breadcrumbs:
+
+```php
+use Cronitor\Monolog\BreadcrumbHandler;
+use Cronitor\Monolog\Handler;
+use Monolog\Logger;
+
+$logger = new Logger('app');
+$logger->pushHandler(new BreadcrumbHandler($cronitor, Logger::INFO));
+$logger->pushHandler(new Handler($cronitor, Logger::ERROR));
+```
 
 ### Exceptions inside `$cronitor->job`
 

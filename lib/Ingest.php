@@ -161,6 +161,8 @@ class Ingest
             $copy = $event;
             $dropped = [];
             $trims = [
+                ['frame vars dropped', [self::class, 'dropFrameVars']],
+                ['breadcrumbs dropped', [self::class, 'dropBreadcrumbs']],
                 ['source context dropped', [self::class, 'dropSourceContext']],
                 ['extra dropped', [self::class, 'dropExtra']],
                 ['frames cut to the last ' . self::TRIMMED_FRAMES . ' per exception', [self::class, 'keepLastFrames']],
@@ -218,6 +220,35 @@ class Ingest
             return (array) $extra;
         }
         return [];
+    }
+
+    private static function dropFrameVars(array &$event)
+    {
+        if (!isset($event['exception']['values']) || !is_array($event['exception']['values'])) {
+            return false;
+        }
+        $dropped = false;
+        foreach ($event['exception']['values'] as $i => $value) {
+            if (!isset($value['stacktrace']['frames']) || !is_array($value['stacktrace']['frames'])) {
+                continue;
+            }
+            foreach ($value['stacktrace']['frames'] as $j => $frame) {
+                if (array_key_exists('vars', $frame)) {
+                    unset($event['exception']['values'][$i]['stacktrace']['frames'][$j]['vars']);
+                    $dropped = true;
+                }
+            }
+        }
+        return $dropped;
+    }
+
+    private static function dropBreadcrumbs(array &$event)
+    {
+        if (!array_key_exists('breadcrumbs', $event)) {
+            return false;
+        }
+        unset($event['breadcrumbs']);
+        return true;
     }
 
     private static function dropSourceContext(array &$event)
