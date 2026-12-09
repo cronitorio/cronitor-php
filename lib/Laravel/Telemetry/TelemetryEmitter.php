@@ -40,7 +40,7 @@ class TelemetryEmitter
             return false;
         }
 
-        if ($this->apiKey() === '') {
+        if ($this->apiKey() === '' || !$this->monitoringEnabled()) {
             return false;
         }
 
@@ -263,6 +263,17 @@ class TelemetryEmitter
         } catch (Throwable) {
             return null;
         }
+    }
+
+    public function monitoringEnabled(): bool
+    {
+        $configured = $this->config->get('cronitor.monitoring');
+        if ($configured !== null) {
+            return filter_var($configured, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return class_exists('Composer\\InstalledVersions', false)
+            && \Composer\InstalledVersions::isInstalled('cronitor/laravel');
     }
 
     private function apiKey(): string

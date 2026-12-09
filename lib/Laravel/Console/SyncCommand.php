@@ -3,6 +3,7 @@
 namespace Cronitor\Laravel\Console;
 
 use Cronitor\Laravel\Scheduler\ScheduleProvisioner;
+use Cronitor\Laravel\Telemetry\TelemetryEmitter;
 use Illuminate\Console\Command;
 use Illuminate\Console\Scheduling\Schedule;
 use Throwable;
@@ -27,6 +28,12 @@ class SyncCommand extends Command
 
         if (empty($monitors)) {
             $this->info('No scheduled tasks found to sync.');
+
+            return self::SUCCESS;
+        }
+
+        if (!(bool) $this->option('dry-run') && !$this->laravel->make(TelemetryEmitter::class)->monitoringEnabled()) {
+            $this->warn('Cronitor monitoring is off. Set cronitor.monitoring to true to sync scheduled tasks.');
 
             return self::SUCCESS;
         }

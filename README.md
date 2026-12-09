@@ -290,6 +290,7 @@ All options live in `config/cronitor.php`:
 | `ingest_url` | `CRONITOR_INGEST_URL` | `null` | Ingest host (`https://cronitor.link` by default; EU accounts use `https://eu.cronitor.link`). |
 | `release` | `CRONITOR_RELEASE` | `null` | Application release identifier attached to error events. |
 | `capture_exceptions` | `CRONITOR_CAPTURE_EXCEPTIONS` | `true` | Automatically capture reported exceptions, failed queue jobs, and failed scheduled tasks. |
+| `monitoring` | — | `null` | Queue and scheduler monitoring pings and `cronitor:sync`. `null` enables them only when the `cronitor/laravel` package is installed; `true` opts in, `false` opts out. Error capture is unaffected. |
 | `send_default_pii` | `CRONITOR_SEND_DEFAULT_PII` | `false` | Include cookies, parsed request body, client IPs (honouring `TrustProxies`), and user email on error events. |
 | `capture_frame_vars` | `CRONITOR_CAPTURE_FRAME_VARS` | `true` | Include reflected call arguments on stack frames when PHP records them. |
 | `max_breadcrumbs` | `CRONITOR_MAX_BREADCRUMBS` | `100` | Maximum number of breadcrumbs retained per scope. |
@@ -332,6 +333,8 @@ The service provider registers a `cronitor` log driver backed by `Cronitor\Monol
 Because the exception handler hook captures reported exceptions first and `Cronitor\Monolog\Handler` skips already-captured throwables, stacking the `cronitor` channel does not double-send exceptions while still forwarding `Log::error(...)` and higher log records to Cronitor.
 
 ### Scheduler Sync and Telemetry
+
+Monitoring pings and `cronitor:sync` run only when monitoring is on: set `'monitoring' => true` in `config/cronitor.php`, or install `cronitor/laravel`. Apps that only use `cronitor/cronitor-php` send no pings, so upgrading from 1.5 does not start monitoring. Job and task scopes, monitor tags, and error capture for failed jobs and tasks stay active either way.
 
 Provision Cronitor job monitors directly from `Schedule::events()` during deployment:
 

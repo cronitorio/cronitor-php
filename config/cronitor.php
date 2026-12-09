@@ -10,6 +10,10 @@ return [
     'release' => env('CRONITOR_RELEASE'),
     'capture_exceptions' => env('CRONITOR_CAPTURE_EXCEPTIONS', true),
 
+    // Queue and scheduler monitoring pings and monitor sync. Null enables them only when the
+    // cronitor/laravel package is installed; set true to opt in or false to opt out.
+    'monitoring' => null,
+
     // Include PII fields (cookies, parsed request body, client IPs, user email) on captured error events.
     'send_default_pii' => env('CRONITOR_SEND_DEFAULT_PII', false),
 
