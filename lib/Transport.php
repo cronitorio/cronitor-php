@@ -49,7 +49,7 @@ class Transport
                     \error_log(
                         sprintf(
                             'Cronitor dropped an event that exceeded %d KB even after trimming.',
-                            (int) (Ingest::MAX_EVENT_BYTES / 1024)
+                            (int) (Ingest::MAX_EVENT_BYTES / 1000)
                         ),
                         0
                     );
