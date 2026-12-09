@@ -193,6 +193,8 @@ Under web SAPIs (anything other than `cli`/`phpdbg`), events automatically attac
 
 Header names are normalized to lowercase with underscores converted to dashes before filtering. By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and client-IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `forwarded-for`, `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, `client-ip`, `x-cluster-client-ip`, `fastly-client-ip`, `x-original-forwarded-for`, `x-forwarded`, `x-envoy-external-address`, `via`, and similar) are omitted. `authorization`, `proxy-authorization`, `cookie`, `cookie2`, `set-cookie`, `set-cookie2`, `x-jwt`, and `PHP_AUTH_*` headers are always dropped, and sensitive keys across frame `vars`, query parameters, cookies, request bodies, headers, and `extra` are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, structured JSON or form-encoded request bodies with sensitive keys filtered (unparseable or truncated raw bodies are replaced with `"[Filtered: unparseable body]"`), IP headers, and `user.ip_address` when unset under a web SAPI.
 
+Sensitive keys are matched at every depth of `extra`, also inside objects: an object is read the way `json_encode()` encodes it (its public properties, or the result of `jsonSerialize()`), so `['user' => $userModel]` does not send `$userModel->password`.
+
 ### Monolog Integration
 
 If `monolog/monolog` (`^2.0|^3.0`) is installed, use `Cronitor\Monolog\Handler` to send log records and exceptions to Cronitor and `Cronitor\Monolog\BreadcrumbHandler` to record log entries as scope breadcrumbs:

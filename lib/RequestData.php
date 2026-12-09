@@ -71,7 +71,12 @@ class RequestData
             }
             if (is_string($key) && self::isSensitiveKey($key)) {
                 $out[$key] = '[Filtered]';
-            } elseif (is_array($value)) {
+                continue;
+            }
+            if (is_object($value)) {
+                $value = self::objectData($value);
+            }
+            if (is_array($value)) {
                 if ($depth >= self::MAX_SCRUB_DEPTH) {
                     $out[$key] = '[...]';
                 } else {
@@ -82,6 +87,28 @@ class RequestData
             }
         }
         return $out;
+    }
+
+    /**
+     * What json_encode() would send for an object (public properties, or the result of jsonSerialize()),
+     * as arrays, so that the keys inside it are checked like the keys of an array.
+     * An object that cannot be encoded is replaced by its class name.
+     */
+    private static function objectData($object)
+    {
+        try {
+            $encoded = json_encode($object, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+        } catch (\Throwable $e) {
+            // jsonSerialize() threw
+            $encoded = false;
+        }
+        if (!is_string($encoded)) {
+            return '<' . Capture::typeName($object) . '>';
+        }
+        if ($encoded === '{}') {
+            return new \stdClass();
+        }
+        return json_decode($encoded, true);
     }
 
     /**
