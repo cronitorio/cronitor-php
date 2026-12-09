@@ -285,11 +285,6 @@ final class ErrorHandlerTest extends TestBase
             $this->assertStringNotContainsString('handleError', (string) $frame['function']);
         }
 
-        if (!filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOLEAN)) {
-            $this->assertSame(42, $top['vars']['orderId']);
-            $this->assertSame('[Filtered]', $top['vars']['apiToken']);
-        }
-
         $pdoEvent = $this->decodeEnvelope($recorded[2]['body'])['payload'];
         $this->assertSame('23000', $pdoEvent['exception']['values'][0]['mechanism']['data']['code']);
 
@@ -310,6 +305,45 @@ final class ErrorHandlerTest extends TestBase
                 $this->assertArrayNotHasKey('vars', $frame);
             }
         }
+    }
+
+    public function testFrameVariablesAreCapturedAndSensitiveOnesFiltered()
+    {
+        // php.ini-production sets zend.exception_ignore_args=On, and PHP then records no arguments at all.
+        // phpunit.xml turns it off; a run that does not load phpunit.xml must show this test as skipped
+        // instead of passing without having checked anything.
+        if (filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOLEAN)) {
+            $this->markTestSkipped('zend.exception_ignore_args is On: frame variables cannot be checked.');
+        }
+
+        list($client, $recorded) = $this->makeRecorderClient();
+
+        $service = new class {
+            public function charge($orderId, $apiToken, array $options)
+            {
+                throw new \RuntimeException('charge failed');
+            }
+        };
+
+        // Concatenated so the values are not in the source context lines of the event.
+        $token = 'secret_' . 'tok';
+        $password = 'hunter2-' . 'nested';
+        try {
+            $service->charge(42, $token, ['currency' => 'usd', 'password' => $password]);
+        } catch (\RuntimeException $e) {
+            $client->captureException($e);
+        }
+
+        $this->assertCount(1, $recorded);
+        $decoded = $this->decodeEnvelope($recorded[0]['body']);
+        $frames = $decoded['payload']['exception']['values'][0]['stacktrace']['frames'];
+        $top = $frames[count($frames) - 1];
+        $this->assertStringEndsWith('->charge', $top['function']);
+        $this->assertSame(42, $top['vars']['orderId']);
+        $this->assertSame('[Filtered]', $top['vars']['apiToken']);
+        $this->assertSame(['currency' => 'usd', 'password' => '[Filtered]'], $top['vars']['options']);
+        $this->assertStringNotContainsString($token, $decoded['payloadRaw']);
+        $this->assertStringNotContainsString($password, $decoded['payloadRaw']);
     }
 
     public function testRequestDataPrivacyDefaultsAndSendDefaultPii()

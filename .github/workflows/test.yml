@@ -62,6 +62,9 @@ jobs:
           php-version: ${{ matrix.php-version }}
           extensions: curl, json, zlib, mbstring
           coverage: none
+          # setup-php installs php.ini-production, where zend.exception_ignore_args=On removes the arguments
+          # from stack traces. phpunit.xml turns it off as well; this covers runs that do not load it.
+          ini-values: zend.exception_ignore_args=Off
 
       - name: Validate composer.json
         run: composer validate --strict
