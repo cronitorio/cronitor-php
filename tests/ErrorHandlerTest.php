@@ -377,7 +377,11 @@ final class ErrorHandlerTest extends TestBase
         $defaultData = RequestData::fromGlobals($server, false);
         $this->assertSame('POST', $defaultData['method']);
         $this->assertSame('https://shop.example.com/checkout', $defaultData['url']);
-        $this->assertSame('token=[Filtered]&page=2&api_key=[Filtered]', $defaultData['query_string']);
+        $this->assertSame('token=[Filtered]&page=[Filtered]&api_key=[Filtered]', $defaultData['query_string']);
+        $this->assertSame(
+            'token=[Filtered]&page=2&api_key=[Filtered]',
+            RequestData::fromGlobals($server, true)['query_string']
+        );
         $this->assertSame('CronitorTest/1.0', $defaultData['headers']['user-agent']);
         $this->assertSame('[Filtered]', $defaultData['headers']['x-api-key']);
         $this->assertSame('[Filtered]', $defaultData['headers']['x-csrf-token']);

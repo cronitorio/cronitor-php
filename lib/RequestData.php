@@ -267,14 +267,14 @@ class RequestData
                 $filteredHeaders[$lower] = Capture::safeStr($value);
             }
             if (self::holdsUrl($lower, $filteredHeaders[$lower])) {
-                $filteredHeaders[$lower] = self::filterUrl($filteredHeaders[$lower]);
+                $filteredHeaders[$lower] = self::filterUrl($filteredHeaders[$lower], $sendDefaultPii);
             }
         }
 
         $result = [
             'method' => strtoupper($method),
             'url' => $cleanUrl,
-            'query_string' => self::filterQueryString($queryString),
+            'query_string' => self::filterQueryString($queryString, $sendDefaultPii),
             'headers' => $filteredHeaders,
         ];
 
@@ -309,7 +309,11 @@ class RequestData
         return $result;
     }
 
-    public static function filterQueryString($queryString)
+    /**
+     * The query string with the value of every parameter replaced; the names stay, and so does a
+     * parameter without a value. With $sendDefaultPii only the values of sensitive names are replaced.
+     */
+    public static function filterQueryString($queryString, $sendDefaultPii = false)
     {
         if (!is_string($queryString) || $queryString === '') {
             return '';
@@ -339,6 +343,7 @@ class RequestData
             if (
                 self::isSensitiveKey($rawKey, true)
                 || self::isSensitiveKey($decodedKey, true)
+                || (!$sendDefaultPii && $eqPos < strlen($pair) - 1)
             ) {
                 $filtered[] = $rawKey . '=[Filtered]';
             } else {
@@ -372,7 +377,7 @@ class RequestData
      * A URL without userinfo and without fragment, with its query string filtered like the query string
      * of the request.
      */
-    public static function filterUrl($url)
+    public static function filterUrl($url, $sendDefaultPii = false)
     {
         if (!is_string($url) || $url === '') {
             return '';
@@ -387,7 +392,8 @@ class RequestData
         }
         $queryPos = strpos($url, '?');
         if ($queryPos !== false) {
-            $url = substr($url, 0, $queryPos + 1) . self::filterQueryString(substr($url, $queryPos + 1));
+            $url = substr($url, 0, $queryPos + 1)
+                . self::filterQueryString(substr($url, $queryPos + 1), $sendDefaultPii);
         }
 
         return $url;

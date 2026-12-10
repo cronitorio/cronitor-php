@@ -126,10 +126,11 @@ final class ScrubTest extends TestBase
 
     public function testRefererQueryStringIsFilteredLikeTheRequestUrl()
     {
-        $request = RequestData::build('GET', 'https://shop.example.com/cart', '', [
+        $headers = [
             'Referer' => 'https://shop.example.com/reset?token=REFERER-SECRET&page=2&code=OAUTH-CODE#access_token=FRAGMENT-SECRET',
             'User-Agent' => 'CronitorTest/1.0',
-        ]);
+        ];
+        $request = RequestData::build('GET', 'https://shop.example.com/cart', '', $headers, ['sendDefaultPii' => true]);
 
         $this->assertSame(
             'https://shop.example.com/reset?token=[Filtered]&page=2&code=[Filtered]',
@@ -138,15 +139,26 @@ final class ScrubTest extends TestBase
         $this->assertStringNotContainsString('FRAGMENT-SECRET', json_encode($request));
         $this->assertSame('CronitorTest/1.0', $request['headers']['user-agent']);
 
-        $fromGlobals = RequestData::fromGlobals([
+        // without sendDefaultPii no query value is sent
+        $default = RequestData::build('GET', 'https://shop.example.com/cart', '', $headers);
+        $this->assertSame(
+            'https://shop.example.com/reset?token=[Filtered]&page=[Filtered]&code=[Filtered]',
+            $default['headers']['referer']
+        );
+
+        $server = [
             'REQUEST_METHOD' => 'GET',
             'HTTP_HOST' => 'shop.example.com',
             'REQUEST_URI' => '/cart',
             'HTTP_REFERER' => 'https://shop.example.com/login?password=REFERER-SECRET&next=%2Fcart',
-        ]);
+        ];
         $this->assertSame(
             'https://shop.example.com/login?password=[Filtered]&next=%2Fcart',
-            $fromGlobals['headers']['referer']
+            RequestData::fromGlobals($server, true)['headers']['referer']
+        );
+        $this->assertSame(
+            'https://shop.example.com/login?password=[Filtered]&next=[Filtered]',
+            RequestData::fromGlobals($server)['headers']['referer']
         );
 
         $plain = RequestData::build('GET', 'https://shop.example.com/', '', ['Referer' => 'https://example.com/pricing']);
