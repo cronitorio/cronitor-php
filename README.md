@@ -551,6 +551,16 @@ $cronitor = new Cronitor\Client('apiKey123', [
 
 ## Upgrading
 
+### 1.6.0
+
+Nothing has to change in code written for 1.5. These are the differences you may notice:
+
+- **Laravel discovers `Cronitor\Laravel\CronitorServiceProvider` from this package.** The provider does nothing on PHP < 8.1 or Laravel < 10. Monitoring pings and `cronitor:sync` stay off unless you set `'monitoring' => true` or have `cronitor/laravel` installed. `cronitor/laravel` older than 0.3 conflicts with this version. To opt out of discovery, see [Laravel Integration](#laravel-integration).
+- **Error events hold less personal data by default.** Secrets are removed from the message of an exception and of `captureMessage`, and from breadcrumbs. See [HTTP Request Data and Privacy](#http-request-data-and-privacy) for the rules and for `sendDefaultPii`.
+- **Error events are trimmed to 200 KB of JSON.**
+- **A throwable whose send failed can be sent again.** A capture counts only when Cronitor accepted the event.
+- **Closure and anonymous class frames have stable names on PHP 8.4+.** Errors that pass through such frames can group again once.
+
 ### 1.5.0
 
 Nothing has to change in code written for 1.4. These are the differences you may notice:
