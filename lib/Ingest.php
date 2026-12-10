@@ -10,7 +10,9 @@ class Ingest
     const DEFAULT_INGEST_URL = 'https://cronitor.link';
     const FAILURE_PAUSE = 30.0;
     const MAX_RETRY_AFTER = 60.0;
-    const MAX_EVENT_BYTES = 921600; // 900 * 1024
+    // 200 KB of event JSON. The server puts an event in a 240 KiB queue message and stores at most 256 KiB;
+    // what does not fit is stripped or dropped there, and the SDK is still answered with HTTP 200.
+    const MAX_EVENT_BYTES = 200000;
     const TRIMMED_FRAMES = 20;
     const MAX_SANITIZED_VALUES = 100000;
     const EVENT_CONTENT_TYPE = 'application/json';
@@ -161,8 +163,15 @@ class Ingest
             $copy = $event;
             $dropped = [];
             $trims = [
+                ['frame vars dropped', [self::class, 'dropFrameVars']],
+                ['breadcrumbs dropped', [self::class, 'dropBreadcrumbs']],
                 ['source context dropped', [self::class, 'dropSourceContext']],
                 ['extra dropped', [self::class, 'dropExtra']],
+                ['request dropped', [self::class, 'dropRequest']],
+                ['contexts dropped', [self::class, 'dropContexts']],
+                ['user dropped', [self::class, 'dropUser']],
+                ['tags dropped', [self::class, 'dropTags']],
+                ['message truncated', [self::class, 'trimMessage']],
                 ['frames cut to the last ' . self::TRIMMED_FRAMES . ' per exception', [self::class, 'keepLastFrames']],
             ];
 
@@ -177,19 +186,19 @@ class Ingest
                 $extra['_trimmed'] = sprintf(
                     '%s: event over %d KB',
                     implode('; ', $dropped),
-                    (int) (self::MAX_EVENT_BYTES / 1024)
+                    (int) (self::MAX_EVENT_BYTES / 1000)
                 );
-                $copy['extra'] = $extra;
+                $copy['extra'] = (object) $extra;
                 $payload = self::jsonBytes($copy);
                 if (strlen($payload) <= self::MAX_EVENT_BYTES) {
-                    break;
+                    return $payload;
                 }
             }
         } catch (\Throwable $e) {
             \error_log('Cronitor could not trim an oversized event: ' . $e->getMessage(), 0);
         }
 
-        return $payload;
+        return strlen($payload) <= self::MAX_EVENT_BYTES ? $payload : null;
     }
 
     public static function eventEnvelope($payload, $eventId, $sentAt = null, $dsn = null)
@@ -218,6 +227,35 @@ class Ingest
             return (array) $extra;
         }
         return [];
+    }
+
+    private static function dropFrameVars(array &$event)
+    {
+        if (!isset($event['exception']['values']) || !is_array($event['exception']['values'])) {
+            return false;
+        }
+        $dropped = false;
+        foreach ($event['exception']['values'] as $i => $value) {
+            if (!isset($value['stacktrace']['frames']) || !is_array($value['stacktrace']['frames'])) {
+                continue;
+            }
+            foreach ($value['stacktrace']['frames'] as $j => $frame) {
+                if (array_key_exists('vars', $frame)) {
+                    unset($event['exception']['values'][$i]['stacktrace']['frames'][$j]['vars']);
+                    $dropped = true;
+                }
+            }
+        }
+        return $dropped;
+    }
+
+    private static function dropBreadcrumbs(array &$event)
+    {
+        if (!array_key_exists('breadcrumbs', $event)) {
+            return false;
+        }
+        unset($event['breadcrumbs']);
+        return true;
     }
 
     private static function dropSourceContext(array &$event)
@@ -256,6 +294,82 @@ class Ingest
         }
         $event['extra'] = [];
         return true;
+    }
+
+    private static function dropRequest(array &$event)
+    {
+        if (!array_key_exists('request', $event) || empty($event['request'])) {
+            return false;
+        }
+        unset($event['request']);
+        return true;
+    }
+
+    private static function dropContexts(array &$event)
+    {
+        if (!array_key_exists('contexts', $event) || empty($event['contexts'])) {
+            return false;
+        }
+        unset($event['contexts']);
+        return true;
+    }
+
+    private static function dropUser(array &$event)
+    {
+        if (!array_key_exists('user', $event) || empty($event['user'])) {
+            return false;
+        }
+        unset($event['user']);
+        return true;
+    }
+
+    private static function dropTags(array &$event)
+    {
+        if (!array_key_exists('tags', $event)) {
+            return false;
+        }
+        $tags = self::extraAsArray($event['tags']);
+        if (empty($tags)) {
+            return false;
+        }
+        $event['tags'] = (object) [];
+        return true;
+    }
+
+    private static function trimMessage(array &$event)
+    {
+        if (!array_key_exists('message', $event)) {
+            return false;
+        }
+        $msg = $event['message'];
+        if (is_string($msg) && strlen($msg) > Capture::MAX_MESSAGE_LENGTH) {
+            $event['message'] = Capture::truncate($msg, Capture::MAX_MESSAGE_LENGTH);
+            return true;
+        }
+        if (is_array($msg)) {
+            $changed = false;
+            if (isset($msg['formatted']) && is_string($msg['formatted']) && strlen($msg['formatted']) > Capture::MAX_MESSAGE_LENGTH) {
+                $event['message']['formatted'] = Capture::truncate($msg['formatted'], Capture::MAX_MESSAGE_LENGTH);
+                $changed = true;
+            }
+            if (isset($msg['message']) && is_string($msg['message']) && strlen($msg['message']) > Capture::MAX_MESSAGE_LENGTH) {
+                $event['message']['message'] = Capture::truncate($msg['message'], Capture::MAX_MESSAGE_LENGTH);
+                $changed = true;
+            }
+            if (array_key_exists('params', $msg)) {
+                unset($event['message']['params']);
+                $changed = true;
+            }
+            if (strlen(self::jsonBytes($event['message'])) > Capture::MAX_MESSAGE_LENGTH + 256) {
+                $formatted = isset($event['message']['formatted']) && is_string($event['message']['formatted'])
+                    ? Capture::truncate($event['message']['formatted'], Capture::MAX_MESSAGE_LENGTH)
+                    : '';
+                $event['message'] = ['formatted' => $formatted];
+                $changed = true;
+            }
+            return $changed;
+        }
+        return false;
     }
 
     private static function keepLastFrames(array &$event)

@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class Monitor
 {
+    use HidesKeys;
+
     const BASE_MONITOR_API_URL = 'https://cronitor.io/api/monitors';
     const BASE_PING_API_URL = "https://cronitor.link/p";
     const BASE_FALLBACK_PING_API_URL = "https://cronitor.io/p";
@@ -13,6 +15,7 @@ class Monitor
     public $apiVersion;
     public $key;
     public $env;
+    public $data;
 
     private $monitorClient;
     private $client;
@@ -107,7 +110,10 @@ class Monitor
         try {
             $queryString = $this->buildPingQuery($params);
             $client = $this->getPingClient($retryCount);
-            $response = $client->get("?$queryString", ['timeout' => $this->ingestTimeout()]);
+            $response = $client->get("?$queryString", [
+                'timeout' => $this->ingestTimeout(),
+                'maxResponseBytes' => Transport::MAX_RESPONSE_BYTES,
+            ]);
             $responseCode = $response['code'];
 
             if ($responseCode !== 200) {
@@ -124,7 +130,7 @@ class Monitor
             }
 
             // apply a backoff before sending the next ping
-            sleep($this->calculateSleep($retryCount));
+            sleep((int) $this->calculateSleep($retryCount));
             $this->ping(array_merge($params, ['retryCount' => $retryCount + 1]));
         }
     }

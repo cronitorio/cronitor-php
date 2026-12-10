@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class Transport
 {
+    const MAX_RESPONSE_BYTES = 16384;
+
     public $dropped = 0;
 
     private $send;
@@ -14,6 +16,7 @@ class Transport
     private $reportedRejectedKey = false;
     private $reportedMissingKey = false;
     private $reportedInvalidKey = false;
+    private $reportedOversize = false;
 
     public function __construct($send = null)
     {
@@ -41,6 +44,20 @@ class Transport
             }
 
             $payload = Ingest::eventBytes($event);
+            if ($payload === null) {
+                $this->dropped += 1;
+                if (!$this->reportedOversize) {
+                    $this->reportedOversize = true;
+                    \error_log(
+                        sprintf(
+                            'Cronitor dropped an event that exceeded %d KB even after trimming.',
+                            (int) (Ingest::MAX_EVENT_BYTES / 1000)
+                        ),
+                        0
+                    );
+                }
+                return false;
+            }
             $envelope = Ingest::eventEnvelope($payload, $event['event_id'], null, $credentials['publicDsn']);
             return $this->deliver($credentials['url'], $credentials['ingestKey'], $envelope, $timeout);
         } catch (\Throwable $e) {
@@ -213,12 +230,21 @@ class Transport
 
     private function httpSend($url, $data, array $headers, $timeout)
     {
+        return HttpClient::withoutDeprecations(function () use ($url, $data, $headers, $timeout) {
+            return $this->curlSend($url, $data, $headers, $timeout);
+        });
+    }
+
+    private function curlSend($url, $data, array $headers, $timeout)
+    {
         $formattedHeaders = [];
         foreach ($headers as $key => $value) {
             $formattedHeaders[] = "$key: $value";
         }
 
         $responseHeaders = [];
+        $received = 0;
+        $tooLarge = false;
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
@@ -226,9 +252,18 @@ class Transport
             CURLOPT_HTTPHEADER => $formattedHeaders,
             CURLOPT_TIMEOUT_MS => max(1, (int) ceil($timeout * 1000)),
             CURLOPT_NOSIGNAL => true,
-            CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HEADER => false,
+            // The body of the answer is not used. It is counted and thrown away, and the transfer
+            // stops after MAX_RESPONSE_BYTES, so a very large answer cannot use up the memory.
+            CURLOPT_WRITEFUNCTION => function ($curl, $chunk) use (&$received, &$tooLarge) {
+                $received += strlen($chunk);
+                if ($received > self::MAX_RESPONSE_BYTES) {
+                    $tooLarge = true;
+                    return 0;
+                }
+                return strlen($chunk);
+            },
             CURLOPT_HEADERFUNCTION => function ($curl, $headerLine) use (&$responseHeaders) {
                 $parts = explode(':', $headerLine, 2);
                 if (count($parts) === 2) {
@@ -238,13 +273,17 @@ class Transport
             },
         ]);
 
-        $content = curl_exec($ch);
+        $done = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = null;
-        if ($content === false) {
+        // A transfer that this class stopped has its status line and headers: it is not an error.
+        if ($done === false && !$tooLarge) {
             $error = curl_error($ch);
         }
-        curl_close($ch);
+        if (PHP_VERSION_ID < 80000) {
+            // A no-op since PHP 8.0 and deprecated since PHP 8.5.
+            curl_close($ch);
+        }
 
         return [
             'code' => $code,

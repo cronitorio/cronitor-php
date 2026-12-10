@@ -8,10 +8,20 @@
          convertWarningsToExceptions="true"
          processIsolation="false"
          stopOnFailure="false"
+         failOnSkipped="true"
 >
+    <php>
+        <!-- php.ini-production (what CI installs) sets this to On, and PHP then records no function
+             arguments: every frame-variable assertion would have nothing to check. -->
+        <ini name="zend.exception_ignore_args" value="0"/>
+    </php>
     <testsuites>
-        <testsuite name="Package Test Suite">
+        <testsuite name="core">
             <directory suffix="Test.php">./tests/</directory>
+            <exclude>./tests/Laravel</exclude>
+        </testsuite>
+        <testsuite name="laravel">
+            <directory suffix="Test.php">./tests/Laravel</directory>
         </testsuite>
     </testsuites>
 </phpunit>

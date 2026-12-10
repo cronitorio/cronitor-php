@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class Monitors
 {
+    use HidesKeys;
+
     public $apiKey;
     public $apiVersion;
     public $timeout;

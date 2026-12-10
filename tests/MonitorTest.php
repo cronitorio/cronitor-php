@@ -159,6 +159,53 @@ final class MonitorTest extends TestBase
         $this->assertEquals($data, $this->monitor->getData());
     }
 
+    public function testMonitorDataIsADeclaredProperty()
+    {
+        // A dynamic property is deprecated since PHP 8.2: under an errors-to-exceptions handler put(),
+        // setData() and getData() threw into the application.
+        test::double('Cronitor\HttpClient', ['put' => [
+            'code' => 200,
+            'content' => "{\"monitors\": [{\"key\": \"$this->key\", \"name\": \"Nightly\"}]}",
+        ]]);
+        $previousReporting = error_reporting(E_ALL);
+        set_error_handler(function ($severity, $message, $file, $line) {
+            throw new \ErrorException($message, 0, $severity, $file, $line);
+        });
+        try {
+            $monitor = \Cronitor\Monitor::put($this->apiKey, $this->apiVersion, ['key' => $this->key]);
+            $this->assertTrue($this->monitor->setData(['name' => 'Hourly']));
+        } finally {
+            restore_error_handler();
+            error_reporting($previousReporting);
+        }
+
+        $this->assertSame('Nightly', $monitor->data['name']);
+        $this->assertSame('Nightly', $monitor->getData()['name']);
+        $this->assertSame(['name' => 'Hourly'], $this->monitor->getData());
+        $this->assertTrue((new \ReflectionProperty(\Cronitor\Monitor::class, 'data'))->isPublic());
+    }
+
+    public function testAFailedPingBacksOffForWholeSeconds()
+    {
+        // sleep() takes an int: a float with a fractional part is a deprecation on PHP 8.1+, which an
+        // errors-to-exceptions handler turned into an exception thrown out of ping().
+        $slept = [];
+        test::func('Cronitor', 'sleep', function ($seconds) use (&$slept) {
+            $slept[] = $seconds;
+            return 0;
+        });
+        test::double('Cronitor\HttpClient', ['get' => function () {
+            throw new \Exception('connection refused');
+        }]);
+
+        $this->monitor->ping(['state' => 'run']);
+
+        $this->assertCount(\Cronitor\Monitor::PING_RETRY_THRESHOLD, $slept);
+        foreach ($slept as $seconds) {
+            $this->assertIsInt($seconds);
+        }
+    }
+
     public function testOk()
     {
         $mockResponse = [
@@ -180,7 +227,6 @@ final class MonitorTest extends TestBase
         ];
 
         $method = new \ReflectionMethod('\Cronitor\Monitor', 'cleanMetrics');
-        $method->setAccessible(true);
 
         $cleanMetricsResult = $method->invokeArgs($this->monitor, [$metrics]);
 

@@ -6,10 +6,12 @@ use Throwable;
 
 class Client
 {
+    use HidesKeys;
+
     const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
-    const MAX_REMEMBERED_THROWABLES = 16;
+    const MAX_REMEMBERED_THROWABLES = 64;
     public $config;
     public $apiKey;
     public $apiVersion;
@@ -21,12 +23,22 @@ class Client
     public $timeout;
     public $ingestTimeout;
     public $captureExceptions = true;
+    public $maxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
+    public $beforeSend;
+    public $sendDefaultPii = false;
+    public $captureFrameVars = false;
+    public $projectRoot;
     public $errorApps;
     public $errorGroups;
 
+    private $capturedWeakMap = null;
+    private $capturedThrowables = [];
+
     private $transport;
     private $jobStack = [];
-    private $capturedThrowables = [];
+    private $scopeStack = [];
+    private $errorHandler;
+    private $internalErrorLogged = false;
 
     public function __construct($apiKey, $apiVersion = null, $environment = null)
     {
@@ -38,6 +50,12 @@ class Client
         $optTimeout = null;
         $optIngestTimeout = null;
         $optCaptureExceptions = true;
+        $optMaxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
+        $optBeforeSend = null;
+        $optSendDefaultPii = false;
+        $optCaptureFrameVars = false;
+        $optProjectRoot = null;
+        $hasProjectRootOption = false;
 
         if (is_array($apiVersion)) {
             $options = $apiVersion;
@@ -51,6 +69,24 @@ class Client
             $optCaptureExceptions = array_key_exists('captureExceptions', $options)
                 ? (bool) $options['captureExceptions']
                 : true;
+            if (array_key_exists('maxBreadcrumbs', $options) && is_numeric($options['maxBreadcrumbs'])) {
+                $optMaxBreadcrumbs = max(0, (int) $options['maxBreadcrumbs']);
+            }
+            if (array_key_exists('beforeSend', $options) && is_callable($options['beforeSend'])) {
+                $optBeforeSend = $options['beforeSend'];
+            }
+            if (array_key_exists('sendDefaultPii', $options)) {
+                $optSendDefaultPii = (bool) $options['sendDefaultPii'];
+            }
+            if (array_key_exists('captureFrameVars', $options)) {
+                $optCaptureFrameVars = (bool) $options['captureFrameVars'];
+            }
+            if (array_key_exists('projectRoot', $options)) {
+                $hasProjectRootOption = true;
+                $optProjectRoot = is_string($options['projectRoot']) && $options['projectRoot'] !== ''
+                    ? $options['projectRoot']
+                    : null;
+            }
         }
 
         $this->apiKey = $apiKey ?: getenv('CRONITOR_API_KEY');
@@ -66,6 +102,21 @@ class Client
             HttpClient::DEFAULT_INGEST_TIMEOUT
         );
         $this->captureExceptions = $optCaptureExceptions;
+        $this->maxBreadcrumbs = $optMaxBreadcrumbs;
+        $this->beforeSend = $optBeforeSend;
+        $this->sendDefaultPii = $optSendDefaultPii;
+        $this->captureFrameVars = $optCaptureFrameVars;
+        if ($hasProjectRootOption) {
+            if ($optProjectRoot !== null) {
+                $real = realpath($optProjectRoot);
+                $this->projectRoot = $real !== false ? $real : rtrim($optProjectRoot, DIRECTORY_SEPARATOR);
+            } else {
+                $this->projectRoot = null;
+            }
+        } else {
+            $this->projectRoot = self::detectProjectRoot();
+        }
+
         $this->config = getenv('CRONITOR_CONFIG') ?: null;
         if ($this->config !== null) {
             $this->readConfig();
@@ -75,6 +126,7 @@ class Client
         $this->errorApps = new ErrorApps($this->apiKey, $this->apiVersion, $this->timeout);
         $this->errorGroups = new ErrorGroups($this->apiKey, $this->apiVersion, $this->timeout);
         $this->transport = new Transport();
+        $this->scopeStack = [new Scope($this->maxBreadcrumbs)];
     }
 
     public function monitor($key)
@@ -107,15 +159,188 @@ class Client
         return Capture::captureMessage($this, $message, is_array($options) ? $options : []);
     }
 
+    public function getScope()
+    {
+        if (empty($this->scopeStack)) {
+            $this->scopeStack[] = new Scope($this->maxBreadcrumbs);
+        }
+        return $this->scopeStack[count($this->scopeStack) - 1];
+    }
+
+    public function configureScope($callback)
+    {
+        if (!is_callable($callback)) {
+            return;
+        }
+        try {
+            call_user_func($callback, $this->getScope());
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor configureScope error: ' . $e->getMessage());
+        }
+    }
+
+    public function pushScope()
+    {
+        try {
+            $scoped = clone $this->getScope();
+            $this->scopeStack[] = $scoped;
+            return $scoped;
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor pushScope error: ' . $e->getMessage());
+            return $this->getScope();
+        }
+    }
+
+    public function popScope()
+    {
+        if (count($this->scopeStack) > 1) {
+            return array_pop($this->scopeStack);
+        }
+        return null;
+    }
+
+    public function withScope($callback)
+    {
+        if (!is_callable($callback)) {
+            return null;
+        }
+        $pushed = false;
+        try {
+            $scoped = clone $this->getScope();
+            $this->scopeStack[] = $scoped;
+            $pushed = true;
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor withScope error: ' . $e->getMessage());
+            $scoped = $this->getScope();
+        }
+
+        try {
+            return call_user_func($callback, $scoped);
+        } finally {
+            if ($pushed) {
+                array_pop($this->scopeStack);
+            }
+        }
+    }
+
+    public function setUser($user)
+    {
+        try {
+            $this->getScope()->setUser($user);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor setUser error: ' . $e->getMessage());
+        }
+    }
+
+    public function setTag($key, $value)
+    {
+        try {
+            $this->getScope()->setTag($key, $value);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor setTag error: ' . $e->getMessage());
+        }
+    }
+
+    public function setTags($tags)
+    {
+        try {
+            $this->getScope()->setTags($tags);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor setTags error: ' . $e->getMessage());
+        }
+    }
+
+    public function setContext($name, $value)
+    {
+        try {
+            $this->getScope()->setContext($name, $value);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor setContext error: ' . $e->getMessage());
+        }
+    }
+
+    public function setExtra($key, $value)
+    {
+        try {
+            $this->getScope()->setExtra($key, $value);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor setExtra error: ' . $e->getMessage());
+        }
+    }
+
+    public function addBreadcrumb($crumb)
+    {
+        try {
+            $this->getScope()->addBreadcrumb($crumb);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor addBreadcrumb error: ' . $e->getMessage());
+        }
+    }
+
+    public function setTransaction($transaction)
+    {
+        try {
+            $this->getScope()->setTransaction($transaction);
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor setTransaction error: ' . $e->getMessage());
+        }
+    }
+
+    public function registerErrorHandlers($options = [])
+    {
+        try {
+            if ($this->errorHandler !== null && $this->errorHandler->isActive()) {
+                return $this->errorHandler;
+            }
+            $handler = new ErrorHandler($this, is_array($options) ? $options : []);
+            $handler->register();
+            $this->errorHandler = $handler;
+            return $handler;
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor registerErrorHandlers error: ' . $e->getMessage());
+            return $this->errorHandler;
+        }
+    }
+
+    public function logInternalError($message)
+    {
+        if (!$this->internalErrorLogged) {
+            $this->internalErrorLogged = true;
+            \error_log($message, 0);
+        }
+    }
+
     /**
-     * Records that a throwable was captured, so job() does not send it a second time.
-     * Only the most recent throwables are kept; weak references are used where PHP has them.
+     * Records that this client captured a throwable, so it does not send it a second time.
+     * Another client (another error app) is not affected.
+     * Uses WeakMap on PHP 8+, with a bounded WeakReference/array fallback on PHP 7.x.
      */
     public function rememberCaptured($throwable)
     {
-        $this->capturedThrowables[] = class_exists('WeakReference', false)
-            ? \WeakReference::create($throwable)
-            : $throwable;
+        if (!($throwable instanceof Throwable)) {
+            return;
+        }
+        if (class_exists('WeakMap', false)) {
+            if ($this->capturedWeakMap === null) {
+                $this->capturedWeakMap = new \WeakMap();
+            }
+            $this->capturedWeakMap[$throwable] = true;
+            return;
+        }
+        if ($this->wasCaptured($throwable)) {
+            return;
+        }
+        if (class_exists('WeakReference', false)) {
+            $this->capturedThrowables = array_values(array_filter(
+                $this->capturedThrowables,
+                function ($entry) {
+                    return !($entry instanceof \WeakReference) || $entry->get() !== null;
+                }
+            ));
+            $this->capturedThrowables[] = \WeakReference::create($throwable);
+        } else {
+            $this->capturedThrowables[] = $throwable;
+        }
         if (count($this->capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
             array_shift($this->capturedThrowables);
         }
@@ -123,6 +348,12 @@ class Client
 
     public function wasCaptured($throwable)
     {
+        if (!($throwable instanceof Throwable)) {
+            return false;
+        }
+        if (class_exists('WeakMap', false)) {
+            return $this->capturedWeakMap !== null && isset($this->capturedWeakMap[$throwable]);
+        }
         foreach ($this->capturedThrowables as $entry) {
             $captured = $entry instanceof \WeakReference ? $entry->get() : $entry;
             if ($captured === $throwable) {
@@ -241,6 +472,31 @@ class Client
     /**
      * @throws Throwable
      */
+    const MAX_PING_MESSAGE_BYTES = 1600;
+
+    /**
+     * The text of an exception for a fail ping: its last 1600 bytes, without secrets (see
+     * TextScrubber::secrets). The scrubber reads some bytes before the cut, so it also removes a
+     * secret that the cut goes through.
+     */
+    private static function pingMessage($message)
+    {
+        try {
+            $message = Capture::safeStr($message);
+            $window = self::MAX_PING_MESSAGE_BYTES + Capture::SCRUB_MARGIN_BYTES;
+            if (strlen($message) > $window) {
+                $message = substr($message, -$window);
+            }
+            $message = (string) TextScrubber::secrets($message);
+
+            return strlen($message) > self::MAX_PING_MESSAGE_BYTES
+                ? substr($message, -self::MAX_PING_MESSAGE_BYTES)
+                : $message;
+        } catch (Throwable $e) {
+            return '[Filtered]';
+        }
+    }
+
     public function job($key, $callback, $options = [])
     {
         $monitor = $this->monitor($key);
@@ -253,14 +509,21 @@ class Client
             'env' => $this->environment,
         ];
 
+        // The job runs in a copy of the scope. What it writes (user, tags, breadcrumbs) is in the
+        // events of this job and is gone when the job ends, so the next job does not send it.
+        $scopeDepth = count($this->scopeStack);
+        try {
+            $this->scopeStack[] = clone $this->getScope();
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor job scope error: ' . $e->getMessage());
+        }
+
         try {
             $callbackValue = $callback();
         } catch (Throwable $e) {
-            $message = $e->getMessage();
-            $truncatedMessage = substr($message, abs(min(0, 1600 - strlen($message))));
             $this->safePing($monitor, [
                 'state' => 'fail',
-                'message' => $truncatedMessage,
+                'message' => self::pingMessage($e->getMessage()),
                 'series' => $series,
             ]);
 
@@ -281,10 +544,30 @@ class Client
             throw $e;
         } finally {
             array_pop($this->jobStack);
+            if ($scopeDepth > 0 && count($this->scopeStack) > $scopeDepth) {
+                array_splice($this->scopeStack, $scopeDepth);
+            }
         }
 
         $this->safePing($monitor, ['state' => 'complete', 'series' => $series]);
         return $callbackValue;
+    }
+
+    private static function detectProjectRoot()
+    {
+        try {
+            if (class_exists(\Composer\Autoload\ClassLoader::class, false)) {
+                $file = (new \ReflectionClass(\Composer\Autoload\ClassLoader::class))->getFileName();
+                if (is_string($file) && $file !== '') {
+                    $root = dirname(dirname(dirname($file)));
+                    $real = realpath($root);
+                    return $real !== false ? $real : $root;
+                }
+            }
+        } catch (Throwable $e) {
+            // Fall back to getcwd() when the project root cannot be determined.
+        }
+        return null;
     }
 
     private function safePing(Monitor $monitor, array $params)
