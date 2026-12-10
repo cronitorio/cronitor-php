@@ -12,7 +12,6 @@ class Client
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
     const MAX_REMEMBERED_THROWABLES = 16;
-    const MAX_PING_MESSAGE_BYTES = 1600;
     public $config;
     public $apiKey;
     public $apiVersion;
@@ -423,6 +422,8 @@ class Client
     /**
      * @throws Throwable
      */
+    const MAX_PING_MESSAGE_BYTES = 1600;
+
     /**
      * The text of an exception for a fail ping: its last 1600 bytes, without secrets (see
      * TextScrubber::secrets). The scrubber reads some bytes before the cut, so it also removes a
