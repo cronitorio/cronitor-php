@@ -131,7 +131,7 @@ class TelemetryEmitter
             'captureExceptions' => (bool) $this->config->get('cronitor.capture_exceptions', true),
             'projectRoot' => $this->projectRoot(),
             'sendDefaultPii' => (bool) $this->config->get('cronitor.send_default_pii', false),
-            'captureFrameVars' => (bool) $this->config->get('cronitor.capture_frame_vars', true),
+            'captureFrameVars' => (bool) $this->config->get('cronitor.capture_frame_vars', false),
             'maxBreadcrumbs' => max(0, (int) $this->config->get('cronitor.max_breadcrumbs', 100)),
         ];
 
