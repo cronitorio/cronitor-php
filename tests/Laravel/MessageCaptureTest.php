@@ -1,0 +1,145 @@
+<?php
+
+namespace Cronitor\Tests\Laravel;
+
+use Cronitor\Client;
+use Cronitor\Transport;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Route;
+use RuntimeException;
+
+/**
+ * Messages that application code captures itself (Client::captureMessage), inside the real framework.
+ * They must carry the same data and scope as an error event of the same request.
+ */
+class MessageCaptureTest extends TestCase
+{
+    /** @var array<int, array<string, mixed>> the events sent so far */
+    private array $events = [];
+
+    /** @var array<int, string> the envelopes sent so far, as text */
+    private array $envelopes = [];
+
+    protected function defineEnvironment($app): void
+    {
+        parent::defineEnvironment($app);
+
+        $app['config']->set('cronitor.api_key', null);
+        $app['config']->set('cronitor.ingest_key', str_repeat('0', 32));
+        $app['config']->set('cronitor.capture_exceptions', true);
+        $app['config']->set('cronitor.send_default_pii', false);
+    }
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->events = [];
+        $this->envelopes = [];
+        $this->app->make(Client::class)->setTransport(new Transport(function (string $url, string $body): array {
+            $envelope = (string) gzdecode($body);
+            $this->envelopes[] = $envelope;
+            $this->events[] = json_decode(explode("\n", trim($envelope))[2], true, 512, JSON_THROW_ON_ERROR);
+
+            return ['code' => 200, 'headers' => []];
+        }));
+    }
+
+    public function testAMessageCapturedInARequestCarriesTheRequestAndItsScope(): void
+    {
+        $fail = false;
+        Route::post('/orders/{id}/review', static function () use (&$fail): Response {
+            if ($fail) {
+                report(new RuntimeException('review failed'));
+
+                return new Response('ok', 200);
+            }
+
+            $client = app(Client::class);
+            $client->setTag('tenant', 'tenant-A');
+            $client->addBreadcrumb(['category' => 'orders', 'message' => 'loaded order 42']);
+            $client->captureMessage('order needs a manual review', ['level' => 'warning']);
+
+            return new Response('ok', 200);
+        })->name('orders.review');
+
+        Route::get('/orders/{id}/status', static function (): Response {
+            app(Client::class)->captureMessage('order status was read');
+
+            return new Response('ok', 200);
+        });
+
+        $review = function (): void {
+            $this->withHeaders([
+                'Cookie' => 'basket=COOKIE-HEADER-VALUE',
+                'X-Forwarded-For' => '203.0.113.7',
+                'X-Custom-Header' => 'visible',
+            ])->withUnencryptedCookies([
+                'basket' => 'COOKIE-BAG-VALUE',
+            ])->withServerVariables([
+                'REMOTE_ADDR' => '198.51.100.9',
+            ])->post('/orders/42/review?page=2')->assertStatus(200);
+        };
+
+        $review();
+
+        $this->assertCount(1, $this->events);
+        $message = $this->events[0];
+
+        // A message event: no exception, no mechanism, no stack trace.
+        $this->assertSame('order needs a manual review', $message['message']['formatted']);
+        $this->assertSame('warning', $message['level']);
+        $this->assertArrayNotHasKey('exception', $message);
+        $this->assertStringNotContainsString('"mechanism"', $this->envelopes[0]);
+        $this->assertStringNotContainsString('"stacktrace"', $this->envelopes[0]);
+
+        // The request and the route.
+        $this->assertSame('POST', $message['request']['method']);
+        $this->assertStringEndsWith('/orders/42/review', $message['request']['url']);
+        $this->assertSame('page=2', $message['request']['query_string']);
+        $this->assertSame('visible', $message['request']['headers']['x-custom-header']);
+        $this->assertSame('/orders/{id}/review', $message['transaction']);
+        $this->assertSame('orders.review', $message['tags']['route']);
+        $this->assertSame(['name' => 'orders.review', 'action' => 'Closure'], $message['contexts']['route']);
+
+        // The scope of this request.
+        $this->assertSame('tenant-A', $message['tags']['tenant']);
+        $this->assertSame(['loaded order 42'], array_column($message['breadcrumbs']['values'], 'message'));
+        $this->assertSame('orders', $message['breadcrumbs']['values'][0]['category']);
+
+        // Without send_default_pii: no cookies, no client address, no user.
+        $this->assertArrayNotHasKey('cookies', $message['request']);
+        $this->assertArrayNotHasKey('env', $message['request']);
+        $this->assertArrayNotHasKey('cookie', $message['request']['headers']);
+        $this->assertArrayNotHasKey('x-forwarded-for', $message['request']['headers']);
+        $this->assertArrayNotHasKey('user', $message);
+        foreach (['COOKIE-HEADER-VALUE', 'COOKIE-BAG-VALUE', '203.0.113.7', '198.51.100.9'] as $private) {
+            $this->assertStringNotContainsString($private, $this->envelopes[0]);
+        }
+
+        // The next request starts clean: nothing of the first one is on its message.
+        $this->get('/orders/42/status')->assertStatus(200);
+
+        $this->assertCount(2, $this->events);
+        $next = $this->events[1];
+        $this->assertSame('order status was read', $next['message']['formatted']);
+        $this->assertSame('info', $next['level']);
+        $this->assertSame('GET', $next['request']['method']);
+        $this->assertSame('/orders/{id}/status', $next['transaction']);
+        $this->assertArrayNotHasKey('tenant', $next['tags'] ?? []);
+        $this->assertArrayNotHasKey('route', $next['tags'] ?? []);
+        $this->assertArrayNotHasKey('breadcrumbs', $next);
+
+        // An error event of the same request has exactly the request data the message had.
+        $fail = true;
+        $review();
+
+        $this->assertCount(3, $this->events);
+        $error = $this->events[2];
+        $this->assertSame('review failed', $error['exception']['values'][0]['value']);
+        $this->assertSame($error['request'], $message['request']);
+        $this->assertSame($error['transaction'], $message['transaction']);
+        $this->assertSame($error['contexts']['route'], $message['contexts']['route']);
+        $this->assertSame($error['tags']['route'], $message['tags']['route']);
+    }
+}
