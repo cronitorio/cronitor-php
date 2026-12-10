@@ -113,6 +113,23 @@ class HttpClient
             CURLOPT_HEADER => 0,
         );
 
+        // A caller that does not use the body (a ping) gives a limit. The body is then read up to the
+        // limit and the transfer stops, so a very large answer cannot use up the memory.
+        $maxBytes = isset($params['maxResponseBytes']) ? (int) $params['maxResponseBytes'] : 0;
+        $kept = '';
+        $tooLarge = false;
+        if ($maxBytes > 0) {
+            unset($options[CURLOPT_RETURNTRANSFER]);
+            $options[CURLOPT_WRITEFUNCTION] = function ($curl, $chunk) use (&$kept, &$tooLarge, $maxBytes) {
+                if (strlen($kept) + strlen($chunk) > $maxBytes) {
+                    $tooLarge = true;
+                    return 0;
+                }
+                $kept .= $chunk;
+                return strlen($chunk);
+            };
+        }
+
         $url = $this->baseUrl . $path;
         $ch = curl_init($url);
         curl_setopt_array($ch, $options);
@@ -126,8 +143,11 @@ class HttpClient
         $content = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
-        if ($content === false) {
+        if ($content === false && !$tooLarge) {
             $error = curl_error($ch);
+        }
+        if ($maxBytes > 0) {
+            $content = $kept;
         }
 
         if (PHP_VERSION_ID < 80000) {

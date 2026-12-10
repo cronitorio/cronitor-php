@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class Transport
 {
+    const MAX_RESPONSE_BYTES = 16384;
+
     public $dropped = 0;
 
     private $send;
@@ -241,6 +243,8 @@ class Transport
         }
 
         $responseHeaders = [];
+        $received = 0;
+        $tooLarge = false;
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
@@ -248,9 +252,18 @@ class Transport
             CURLOPT_HTTPHEADER => $formattedHeaders,
             CURLOPT_TIMEOUT_MS => max(1, (int) ceil($timeout * 1000)),
             CURLOPT_NOSIGNAL => true,
-            CURLOPT_RETURNTRANSFER => true,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HEADER => false,
+            // The body of the answer is not used. It is counted and thrown away, and the transfer
+            // stops after MAX_RESPONSE_BYTES, so a very large answer cannot use up the memory.
+            CURLOPT_WRITEFUNCTION => function ($curl, $chunk) use (&$received, &$tooLarge) {
+                $received += strlen($chunk);
+                if ($received > self::MAX_RESPONSE_BYTES) {
+                    $tooLarge = true;
+                    return 0;
+                }
+                return strlen($chunk);
+            },
             CURLOPT_HEADERFUNCTION => function ($curl, $headerLine) use (&$responseHeaders) {
                 $parts = explode(':', $headerLine, 2);
                 if (count($parts) === 2) {
@@ -260,10 +273,11 @@ class Transport
             },
         ]);
 
-        $content = curl_exec($ch);
+        $done = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = null;
-        if ($content === false) {
+        // A transfer that this class stopped has its status line and headers: it is not an error.
+        if ($done === false && !$tooLarge) {
             $error = curl_error($ch);
         }
         if (PHP_VERSION_ID < 80000) {

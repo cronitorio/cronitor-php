@@ -108,7 +108,10 @@ class Monitor
         try {
             $queryString = $this->buildPingQuery($params);
             $client = $this->getPingClient($retryCount);
-            $response = $client->get("?$queryString", ['timeout' => $this->ingestTimeout()]);
+            $response = $client->get("?$queryString", [
+                'timeout' => $this->ingestTimeout(),
+                'maxResponseBytes' => Transport::MAX_RESPONSE_BYTES,
+            ]);
             $responseCode = $response['code'];
 
             if ($responseCode !== 200) {
