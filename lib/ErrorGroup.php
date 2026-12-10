@@ -6,7 +6,7 @@ class ErrorGroup
 {
     use HidesKeys;
 
-    const BASE_ERRORS_API_URL = 'https://cronitor.io/api/errors';
+    const BASE_ERRORS_API_URL = 'https://monitor.io/api/errors';
 
     // The API returns at most this many rows per page, whatever page size is asked for.
     const MAX_PAGE_SIZE = 200;

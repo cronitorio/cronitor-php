@@ -6,7 +6,7 @@ class ErrorApp
 {
     use HidesKeys;
 
-    const BASE_ERROR_APPS_API_URL = 'https://cronitor.io/api/error-apps';
+    const BASE_ERROR_APPS_API_URL = 'https://monitor.io/api/error-apps';
 
     // The API returns at most this many rows per page, whatever page size is asked for.
     const MAX_PAGE_SIZE = 200;
