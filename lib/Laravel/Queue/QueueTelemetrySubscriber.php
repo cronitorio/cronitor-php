@@ -36,6 +36,13 @@ class QueueTelemetrySubscriber
      */
     private array $jobScopes = [];
 
+    /**
+     * The breadcrumbs on the worker's own scope at the first Looping event, before its first job.
+     *
+     * @var array<int, array<string, mixed>>|null
+     */
+    private ?array $workerBreadcrumbs = null;
+
     public function __construct(
         private Config $config,
         private TelemetryEmitter $telemetry
@@ -188,6 +195,36 @@ class QueueTelemetrySubscriber
     {
         $this->popJobScopesFrom(0);
         $this->forgetThrownAttempts();
+        $this->resetWorkerBreadcrumbs();
+    }
+
+    /**
+     * The worker is between two jobs. Its own scope holds what was recorded for the last job after
+     * that job's scope had ended: the log line with the exception of a failed job, for one. The next
+     * job must not start with it, so the breadcrumbs go back to what the worker had when it began to
+     * loop.
+     */
+    private function resetWorkerBreadcrumbs(): void
+    {
+        if (!$this->telemetry->hasClient()) {
+            return;
+        }
+
+        try {
+            $scope = $this->telemetry->client()->getScope();
+            if ($this->workerBreadcrumbs === null) {
+                $this->workerBreadcrumbs = $scope->getBreadcrumbs();
+
+                return;
+            }
+
+            $scope->clearBreadcrumbs();
+            foreach ($this->workerBreadcrumbs as $breadcrumb) {
+                $scope->addBreadcrumb($breadcrumb);
+            }
+        } catch (Throwable $e) {
+            $this->telemetry->logInternalError('Cronitor queue breadcrumb cleanup failed: ' . $e->getMessage());
+        }
     }
 
     public function handleWorkerStopping(object $event): void
