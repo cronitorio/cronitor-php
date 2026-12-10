@@ -4,6 +4,7 @@ namespace Cronitor\Laravel\Errors;
 
 use Cronitor\Capture;
 use Cronitor\Client;
+use Cronitor\Laravel\Support\SqlText;
 use Cronitor\Laravel\Telemetry\TelemetryEmitter;
 use Cronitor\RequestData;
 use Cronitor\Scope;
@@ -374,7 +375,8 @@ class LaravelEventSubscriber
                 'type' => 'default',
                 'category' => 'db.sql.query',
                 'level' => 'info',
-                'message' => (string) $event->sql,
+                // no literal values: the statement with "?" in place of strings and numbers
+                'message' => SqlText::maskLiterals((string) $event->sql, Scope::MAX_BREADCRUMB_MESSAGE_BYTES),
                 'data' => $data,
             ]);
         } catch (Throwable $e) {
@@ -518,7 +520,10 @@ class LaravelEventSubscriber
                 return;
             }
 
-            $keyStr = is_string($key) ? $key : Capture::safeStr($key);
+            // A cache key often holds an id or an e-mail address: it is sent only with send_default_pii.
+            $keyStr = $client->sendDefaultPii
+                ? (is_string($key) ? $key : Capture::safeStr($key))
+                : '[Filtered]';
 
             $client->addBreadcrumb([
                 'type' => 'default',

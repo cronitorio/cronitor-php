@@ -321,11 +321,12 @@ class LaravelIntegrationTest extends TestCase
         $this->assertStringNotContainsString('secret-binding', json_encode($byCategory['db.sql.query'][0]));
 
         $cacheMessages = array_column($byCategory['cache'] ?? [], 'message');
+        // Without sendDefaultPii the operation is sent, the key is not.
         $this->assertSame([
-            'hit: orders:42',
-            'missed: orders:99',
-            'written: orders:42',
-            'forgotten: orders:42',
+            'hit: [Filtered]',
+            'missed: [Filtered]',
+            'written: [Filtered]',
+            'forgotten: [Filtered]',
         ], $cacheMessages);
 
         $logCrumb = $byCategory['log'][0] ?? null;
