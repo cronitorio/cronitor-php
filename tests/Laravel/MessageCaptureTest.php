@@ -103,7 +103,7 @@ class MessageCaptureTest extends TestCase
         // The request and the route.
         $this->assertSame('POST', $message['request']['method']);
         $this->assertStringEndsWith('/orders/42/review', $message['request']['url']);
-        $this->assertSame('page=2', $message['request']['query_string']);
+        $this->assertSame('page=' . $this->queryValueWithoutPii('2'), $message['request']['query_string']);
         $this->assertSame('visible', $message['request']['headers']['x-custom-header']);
         $this->assertSame('/orders/{id}/review', $message['transaction']);
         $this->assertSame('orders.review', $message['tags']['route']);

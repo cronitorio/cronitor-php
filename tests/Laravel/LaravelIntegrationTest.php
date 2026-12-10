@@ -298,7 +298,7 @@ class LaravelIntegrationTest extends TestCase
         $this->assertStringEndsWith('/orders/42/explode', $event['request']['url']);
         $this->assertStringNotContainsString('token=abc', $event['request']['query_string']);
         $this->assertStringContainsString('token=[Filtered]', $event['request']['query_string']);
-        $this->assertStringContainsString('page=2', $event['request']['query_string']);
+        $this->assertStringContainsString('page=' . $this->queryValueWithoutPii('2'), $event['request']['query_string']);
         $this->assertArrayNotHasKey('authorization', $event['request']['headers']);
         $this->assertSame('visible', $event['request']['headers']['x-custom-header']);
         $this->assertArrayNotHasKey('cookies', $event['request']);
