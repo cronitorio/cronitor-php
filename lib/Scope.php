@@ -282,10 +282,8 @@ class Scope
         }
 
         if (isset($crumb['message']) && $crumb['message'] !== null) {
-            $out['message'] = Capture::truncate(
-                Capture::safeStr($crumb['message']),
-                self::MAX_BREADCRUMB_MESSAGE_BYTES
-            );
+            // Without secrets: a log line or a note of the application can hold a password or a token.
+            $out['message'] = Capture::scrubbedText($crumb['message'], self::MAX_BREADCRUMB_MESSAGE_BYTES);
         }
 
         if (isset($crumb['data']) && is_array($crumb['data']) && !empty($crumb['data'])) {

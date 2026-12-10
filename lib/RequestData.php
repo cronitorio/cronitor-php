@@ -46,6 +46,14 @@ class RequestData
         'fly-client-ip' => true,
     ];
 
+    const URL_HEADERS = [
+        'referer' => true,
+        'referrer' => true,
+        'origin' => true,
+        'location' => true,
+        'content-location' => true,
+    ];
+
     public static function isSensitiveKey($key, $matchExactCode = false)
     {
         if (!is_string($key) || $key === '') {
@@ -71,7 +79,12 @@ class RequestData
             }
             if (is_string($key) && self::isSensitiveKey($key)) {
                 $out[$key] = '[Filtered]';
-            } elseif (is_array($value)) {
+                continue;
+            }
+            if (is_object($value)) {
+                $value = self::objectData($value);
+            }
+            if (is_array($value)) {
                 if ($depth >= self::MAX_SCRUB_DEPTH) {
                     $out[$key] = '[...]';
                 } else {
@@ -82,6 +95,28 @@ class RequestData
             }
         }
         return $out;
+    }
+
+    /**
+     * What json_encode() would send for an object (public properties, or the result of jsonSerialize()),
+     * as arrays, so that the keys inside it are checked like the keys of an array.
+     * An object that cannot be encoded is replaced by its class name.
+     */
+    private static function objectData($object)
+    {
+        try {
+            $encoded = json_encode($object, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+        } catch (\Throwable $e) {
+            // jsonSerialize() threw
+            $encoded = false;
+        }
+        if (!is_string($encoded)) {
+            return '<' . Capture::typeName($object) . '>';
+        }
+        if ($encoded === '{}') {
+            return new \stdClass();
+        }
+        return json_decode($encoded, true);
     }
 
     /**
@@ -201,6 +236,10 @@ class RequestData
         if ($hashPos !== false) {
             $cleanUrl = substr($cleanUrl, 0, $hashPos);
         }
+        if (strpos($cleanUrl, '@') !== false) {
+            $withoutUserinfo = preg_replace(TextScrubber::USERINFO_REGEX, '://', $cleanUrl);
+            $cleanUrl = is_string($withoutUserinfo) ? $withoutUserinfo : '[Filtered]';
+        }
 
         $filteredHeaders = [];
         foreach ($headers as $name => $value) {
@@ -227,12 +266,15 @@ class RequestData
             } else {
                 $filteredHeaders[$lower] = Capture::safeStr($value);
             }
+            if (self::holdsUrl($lower, $filteredHeaders[$lower])) {
+                $filteredHeaders[$lower] = self::filterUrl($filteredHeaders[$lower], $sendDefaultPii);
+            }
         }
 
         $result = [
             'method' => strtoupper($method),
             'url' => $cleanUrl,
-            'query_string' => self::filterQueryString($queryString),
+            'query_string' => self::filterQueryString($queryString, $sendDefaultPii),
             'headers' => $filteredHeaders,
         ];
 
@@ -267,7 +309,11 @@ class RequestData
         return $result;
     }
 
-    public static function filterQueryString($queryString)
+    /**
+     * The query string with the value of every parameter replaced; the names stay, and so does a
+     * parameter without a value. With $sendDefaultPii only the values of sensitive names are replaced.
+     */
+    public static function filterQueryString($queryString, $sendDefaultPii = false)
     {
         if (!is_string($queryString) || $queryString === '') {
             return '';
@@ -297,6 +343,7 @@ class RequestData
             if (
                 self::isSensitiveKey($rawKey, true)
                 || self::isSensitiveKey($decodedKey, true)
+                || (!$sendDefaultPii && $eqPos < strlen($pair) - 1)
             ) {
                 $filtered[] = $rawKey . '=[Filtered]';
             } else {
@@ -304,6 +351,52 @@ class RequestData
             }
         }
         return implode('&', $filtered);
+    }
+
+    /**
+     * A header value is filtered as a URL when it holds an absolute URL, or when it is a path with a query
+     * (X-Original-Url, X-Rewrite-Url and X-Forwarded-Uri carry one). The check reads the value, not only
+     * a list of header names.
+     */
+    private static function holdsUrl($name, $value)
+    {
+        if (!is_string($value) || $value === '') {
+            return false;
+        }
+        if (strpos($value, '://') !== false) {
+            return true;
+        }
+        if (strpos($value, '?') === false) {
+            return isset(self::URL_HEADERS[$name]) && strpos($value, '#') !== false;
+        }
+
+        return $value[0] === '/' || isset(self::URL_HEADERS[$name]);
+    }
+
+    /**
+     * A URL without userinfo and without fragment, with its query string filtered like the query string
+     * of the request.
+     */
+    public static function filterUrl($url, $sendDefaultPii = false)
+    {
+        if (!is_string($url) || $url === '') {
+            return '';
+        }
+        $url = preg_replace(TextScrubber::USERINFO_REGEX, '://', $url);
+        if (!is_string($url)) {
+            return '[Filtered]';
+        }
+        $hashPos = strpos($url, '#');
+        if ($hashPos !== false) {
+            $url = substr($url, 0, $hashPos);
+        }
+        $queryPos = strpos($url, '?');
+        if ($queryPos !== false) {
+            $url = substr($url, 0, $queryPos + 1)
+                . self::filterQueryString(substr($url, $queryPos + 1), $sendDefaultPii);
+        }
+
+        return $url;
     }
 
     private static function scrubTopLevelBody($data, $contentType = '')

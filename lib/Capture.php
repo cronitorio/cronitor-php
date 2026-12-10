@@ -9,6 +9,7 @@ class Capture
 
     const MAX_VALUE_LENGTH = 4000;
     const MAX_MESSAGE_LENGTH = 4000;
+    const SCRUB_MARGIN_BYTES = 1024;
     const MAX_TAGS = 50;
     const MAX_TAG_KEY_LENGTH = 64;
     const MAX_TAG_VALUE_LENGTH = 400;
@@ -22,6 +23,8 @@ class Capture
     const MAX_LINE_LENGTH = 1000;
     const CONTEXT_LINES = 5;
     const MAX_CACHED_SOURCE_FILES = 8;
+    const MAX_SOURCE_FILE_BYTES = 2097152;
+    const MAX_LOG_VALUE_SCAN_BYTES = 16384;
     const MAX_VAR_STRING_LENGTH = 200;
     const MAX_VAR_KEY_LENGTH = 100;
     const MAX_VAR_ARRAY_DEPTH = 2;
@@ -70,7 +73,6 @@ class Capture
             if ($credentials === null) {
                 return null;
             }
-            $client->rememberCaptured($throwable);
             $mechanism = isset($options['mechanism'])
                 ? self::truncate(self::safeStr($options['mechanism']), self::MAX_MECHANISM_LENGTH)
                 : 'generic';
@@ -90,9 +92,13 @@ class Capture
             }
 
             $event = self::finalizeEvent($event);
-            return $client->getTransport()->submitEvent($event, $credentials, $client->ingestTimeout)
-                ? $event['event_id']
-                : null;
+            if (!$client->getTransport()->submitEvent($event, $credentials, $client->ingestTimeout)) {
+                return null;
+            }
+            // Only an accepted event counts: a capture that a processor dropped or whose send failed
+            // must not keep job() and the error handlers from reporting the throwable.
+            $client->rememberCaptured($throwable);
+            return $event['event_id'];
         } catch (\Throwable $e) {
             $client->logInternalError('Cronitor could not capture an exception: ' . $e->getMessage());
             return null;
@@ -119,7 +125,7 @@ class Capture
 
             $event = self::baseEvent($client, $options, 'info');
             $event['message'] = [
-                'formatted' => self::truncate(self::safeStr($message), self::MAX_MESSAGE_LENGTH),
+                'formatted' => self::scrubbedText($message, self::MAX_MESSAGE_LENGTH),
             ];
 
             $event = self::applyProcessors($client, $event);
@@ -169,7 +175,7 @@ class Capture
                 'values' => [
                     [
                         'type' => self::truncate(self::safeStr($type), self::MAX_TYPE_LENGTH),
-                        'value' => self::truncate(self::safeStr($value), self::MAX_VALUE_LENGTH),
+                        'value' => self::scrubbedText($value, self::MAX_VALUE_LENGTH),
                         'mechanism' => $mechanism,
                         'stacktrace' => [
                             'frames' => $frames,
@@ -328,6 +334,51 @@ class Capture
         return $cut;
     }
 
+    /**
+     * Free text for an event: without secrets (see TextScrubber::secrets) and cut to the limit. The
+     * scrubber reads some bytes past the limit, so it also removes a secret that the cut goes through.
+     */
+    public static function scrubbedText($value, $length)
+    {
+        $text = self::safeStr($value);
+        if (strlen($text) > $length + self::SCRUB_MARGIN_BYTES) {
+            $text = substr($text, 0, $length + self::SCRUB_MARGIN_BYTES);
+        }
+        return self::truncate(TextScrubber::secrets($text), $length);
+    }
+
+    /**
+     * Text from the log output of the application: like scrubbedText(), and without e-mail and IP
+     * addresses unless the application set sendDefaultPii.
+     */
+    public static function scrubbedLogText($value, $length, $sendDefaultPii)
+    {
+        $text = self::safeStr($value);
+        if (strlen($text) > $length + self::SCRUB_MARGIN_BYTES) {
+            $text = substr($text, 0, $length + self::SCRUB_MARGIN_BYTES);
+        }
+        return self::truncate(TextScrubber::logText($text, $sendDefaultPii), $length);
+    }
+
+    /**
+     * The fields of a log record for breadcrumb data: sensitive keys filtered, and the string values
+     * without e-mail and IP addresses unless the application set sendDefaultPii.
+     */
+    public static function logData(array $data, $sendDefaultPii)
+    {
+        $data = RequestData::scrubExtra($data);
+        if (!$sendDefaultPii) {
+            array_walk_recursive($data, function (&$value) {
+                if (is_string($value)) {
+                    $value = strlen($value) > self::MAX_LOG_VALUE_SCAN_BYTES
+                        ? TextScrubber::addresses(substr($value, 0, self::MAX_LOG_VALUE_SCAN_BYTES)) . '...'
+                        : TextScrubber::addresses($value);
+                }
+            });
+        }
+        return $data;
+    }
+
     public static function safeStr($value)
     {
         if (is_string($value)) {
@@ -416,7 +467,9 @@ class Capture
             if (array_key_exists($key, $eventTags) || count($eventTags) >= self::MAX_TAGS) {
                 continue;
             }
-            $eventTags[$key] = self::truncate(self::safeStr($pair[1]), self::MAX_TAG_VALUE_LENGTH);
+            $eventTags[$key] = RequestData::isSensitiveKey($key)
+                ? '[Filtered]'
+                : self::truncate(self::safeStr($pair[1]), self::MAX_TAG_VALUE_LENGTH);
         }
 
         $extra = $scope->getExtra();
@@ -446,6 +499,7 @@ class Capture
                 }
             }
         }
+        $contexts = RequestData::scrubExtra($contexts);
 
         $event = [
             'event_id' => bin2hex(random_bytes(16)),
@@ -651,7 +705,7 @@ class Capture
 
             $values[] = [
                 'type' => self::truncate(self::typeName($link), self::MAX_TYPE_LENGTH),
-                'value' => self::truncate(self::safeStr($link->getMessage()), self::MAX_VALUE_LENGTH),
+                'value' => self::scrubbedText($link->getMessage(), self::MAX_VALUE_LENGTH),
                 'mechanism' => $mech,
                 'stacktrace' => [
                     'frames' => self::extractFrames($client, $link),
@@ -764,8 +818,8 @@ class Capture
     private static function buildFrame(Client $client, $file, $lineno, $function, ?array $traceEntry = null)
     {
         $absPath = ($file !== null && $file !== '') ? $file : '[internal]';
-        $context = self::sourceContext($absPath, $lineno);
-        $normalizedFunction = self::normalizeFunction($function, $client->projectRoot);
+        $context = self::sourceContext($absPath, $lineno, $client->projectRoot);
+        $normalizedFunction = self::normalizeFunction($function);
 
         $frame = [
             'filename' => self::displayFilename($absPath, $client->projectRoot),
@@ -776,7 +830,7 @@ class Capture
             'context_line' => $context['context_line'],
             'pre_context' => $context['pre_context'],
             'post_context' => $context['post_context'],
-            'in_app' => self::isInApp($absPath, $normalizedFunction),
+            'in_app' => self::isInApp($absPath, $function),
         ];
 
         if ($client->captureFrameVars && $traceEntry !== null) {
@@ -1065,54 +1119,37 @@ class Capture
         return '<' . $type . '>';
     }
 
-    private static function normalizeFunction($function, $projectRoot = null)
+    /**
+     * The function name of a frame as it is sent.
+     *
+     * PHP's own names for closures and anonymous classes carry a path and a line
+     * ("{closure:/srv/app/a.php:12}", "class@anonymous\0/srv/app/a.php:8$0") and differ between PHP versions
+     * ("App\{closure}" before 8.4). The server groups by function name, so an unrelated edit, a deploy
+     * to another path or a PHP upgrade would open a new group. Every closure is sent as "{closure}" and
+     * every anonymous class as "Parent@anonymous"; the file and the line stay in the frame itself.
+     */
+    private static function normalizeFunction($function)
     {
-        if (!is_string($function) || strpos($function, '{closure:') === false) {
+        if (!is_string($function) || $function === '') {
             return $function;
         }
-
-        return preg_replace_callback(
-            '/\{closure:([^{}]+)\}/',
-            function ($matches) use ($projectRoot) {
-                return '{closure:' . self::normalizeClosureTarget($matches[1], $projectRoot) . '}';
-            },
-            $function
-        );
-    }
-
-    private static function normalizeClosureTarget($target, $projectRoot = null)
-    {
-        if (preg_match('/^(.*):(\d+)$/', $target, $parts) !== 1) {
-            return $target;
+        $normalized = $function;
+        if (strpos($normalized, "\0") !== false) {
+            $normalized = preg_replace('/@anonymous\x00.*?\$[0-9a-f]+/s', '@anonymous', $normalized);
+            $normalized = is_string($normalized) ? str_replace("\0", '', $normalized) : $function;
         }
-        $path = $parts[1];
-        $line = $parts[2];
-
-        if ($path === '' || substr($path, -1) === ')') {
-            return $target;
+        if (strpos($normalized, '{closure') !== false) {
+            // "{closure:...}" (PHP 8.4+), which can contain another closure name.
+            $collapsed = preg_replace('/\{closure:(?:[^{}]++|(?R))*\}/', '{closure}', $normalized);
+            // "App\{closure}" (PHP 8.3 and older).
+            $collapsed = is_string($collapsed)
+                ? preg_replace('/(?:[A-Za-z_\x80-\xff][\w\x80-\xff]*\\\\)+(?=\{closure\})/', '', $collapsed)
+                : null;
+            if (is_string($collapsed)) {
+                $normalized = $collapsed;
+            }
         }
-
-        $isAbsolute = $path[0] === '/'
-            || $path[0] === '\\'
-            || strpos($path, 'phar://') === 0
-            || preg_match('/^[A-Za-z]:[\/\\\\]/', $path) === 1;
-        if (!$isAbsolute) {
-            return $target;
-        }
-
-        $relative = self::displayFilename($path, $projectRoot);
-        $stillAbsolute = $relative === ''
-            || $relative[0] === '/'
-            || $relative[0] === '\\'
-            || strpos($relative, 'phar://') === 0
-            || preg_match('/^[A-Za-z]:[\/\\\\]/', $relative) === 1;
-        if ($stillAbsolute) {
-            $normalized = str_replace('\\', '/', $path);
-            $slashPos = strrpos($normalized, '/');
-            $relative = $slashPos !== false ? substr($normalized, $slashPos + 1) : $normalized;
-        }
-
-        return $relative . ':' . $line;
+        return $normalized;
     }
 
     private static function formatFunction(array $frame)
@@ -1202,7 +1239,7 @@ class Capture
         return true;
     }
 
-    private static function sourceContext($absPath, $lineno)
+    private static function sourceContext($absPath, $lineno, $projectRoot = null)
     {
         $empty = [
             'pre_context' => [],
@@ -1213,7 +1250,7 @@ class Capture
         if ($absPath === '' || $absPath === '[internal]' || !$lineno || $lineno < 1) {
             return $empty;
         }
-        $lines = self::sourceLines($absPath);
+        $lines = self::sourceLines($absPath, $projectRoot);
         if ($lines === false || $lineno > count($lines)) {
             return $empty;
         }
@@ -1239,17 +1276,44 @@ class Capture
      * The lines of a source file, or false. The files read last are kept while one event is built,
      * because the frames of a stack trace keep returning to the same few files.
      */
-    private static function sourceLines($absPath)
+    private static function sourceLines($absPath, $projectRoot = null)
     {
         if (!array_key_exists($absPath, self::$sourceFiles)) {
             if (count(self::$sourceFiles) >= self::MAX_CACHED_SOURCE_FILES) {
                 array_shift(self::$sourceFiles);
             }
-            self::$sourceFiles[$absPath] = is_file($absPath) && is_readable($absPath)
+            self::$sourceFiles[$absPath] = self::isReadableSource($absPath, $projectRoot)
                 ? @file($absPath, FILE_IGNORE_NEW_LINES)
                 : false;
         }
         return self::$sourceFiles[$absPath];
+    }
+
+    /**
+     * The file name of a frame comes from the throwable, and code can build a throwable with any
+     * file name. Source lines are read only from a regular file that has content, is not larger
+     * than MAX_SOURCE_FILE_BYTES and, when the project root is known, is inside it (after links are
+     * followed). A name with a stream wrapper ("phar://", "php://") is not read.
+     */
+    private static function isReadableSource($absPath, $projectRoot)
+    {
+        if (!is_string($absPath) || strpos($absPath, '://') !== false || strpos($absPath, "\0") !== false) {
+            return false;
+        }
+        $real = @realpath($absPath);
+        if ($real === false || !@is_file($real) || !@is_readable($real)) {
+            return false;
+        }
+        if (is_string($projectRoot) && $projectRoot !== '') {
+            $root = @realpath($projectRoot);
+            $root = rtrim($root !== false ? $root : $projectRoot, '/\\');
+            if (strncmp($real, $root . DIRECTORY_SEPARATOR, strlen($root) + 1) !== 0) {
+                return false;
+            }
+        }
+        // A file of /proc has the size 0 and is not source code.
+        $size = @filesize($real);
+        return is_int($size) && $size > 0 && $size <= self::MAX_SOURCE_FILE_BYTES;
     }
 
     private static function hostname()
