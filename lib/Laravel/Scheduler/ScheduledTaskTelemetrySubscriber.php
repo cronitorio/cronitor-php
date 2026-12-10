@@ -262,14 +262,11 @@ class ScheduledTaskTelemetrySubscriber
         return (string) spl_object_id($task);
     }
 
+    /**
+     * The text of an exception for a fail ping: without secrets and cut to the length limit.
+     */
     private function truncateMessage(string $message): string
     {
-        $limit = self::FAILURE_MESSAGE_LIMIT;
-
-        if ($limit <= 0 || strlen($message) <= $limit) {
-            return $message;
-        }
-
-        return substr($message, 0, $limit);
+        return TelemetryEmitter::failureMessage($message, self::FAILURE_MESSAGE_LIMIT);
     }
 }

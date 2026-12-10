@@ -6,6 +6,7 @@ use Cronitor\Capture;
 use Cronitor\Client;
 use Cronitor\Monitor;
 use Cronitor\Monolog\Handler as MonologHandler;
+use Cronitor\TextScrubber;
 use Illuminate\Config\Repository as Config;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Container\Container as ContainerContract;
@@ -15,6 +16,9 @@ use Throwable;
 
 class TelemetryEmitter
 {
+    /** Bytes that the scrubber reads past the length limit of a fail ping message. */
+    private const SCRUB_MARGIN_BYTES = 1024;
+
     /** @var array<int, callable(Client): void> */
     private array $clientInitializers = [];
 
@@ -27,6 +31,25 @@ class TelemetryEmitter
         private ?Client $client = null,
         private ?ContainerContract $app = null
     ) {
+    }
+
+    /**
+     * The text of an exception for a fail ping: without secrets (see TextScrubber::secrets), then cut
+     * to $limit bytes. The scrubber reads some bytes past the limit, so it also removes a secret that
+     * the cut goes through. E-mail and IP addresses stay.
+     */
+    public static function failureMessage(string $message, int $limit): string
+    {
+        try {
+            if ($limit > 0 && strlen($message) > $limit + self::SCRUB_MARGIN_BYTES) {
+                $message = substr($message, 0, $limit + self::SCRUB_MARGIN_BYTES);
+            }
+            $message = (string) TextScrubber::secrets($message);
+
+            return $limit > 0 && strlen($message) > $limit ? substr($message, 0, $limit) : $message;
+        } catch (Throwable $e) {
+            return '[Filtered]';
+        }
     }
 
     public function ping(

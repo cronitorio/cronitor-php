@@ -352,6 +352,8 @@ Laravel 12 and 13 also raise an exception of their own for such a command (`Sche
 
 Cronitor listens to `JobProcessing`, `JobProcessed`, `JobFailed`, `JobExceptionOccurred`, `Looping`, and `WorkerStopping` to send `run`, `complete`, and `fail` telemetry pings, run each job in its own pushed scope with monitor tags, `queue` context, and a `queue.job` breadcrumb, capture failed job exceptions (respecting `shouldReport()`) without duplication, and pop the job scope when the job finishes so tags, user, contexts, and breadcrumbs never leak across jobs or into an enclosing request. Job scopes nest: a job that runs another job inside itself (`dispatchSync`, the `sync` connection) gets its own scope back when the inner job ends. A job that throws and is released for retry keeps its scope until the worker has reported the exception, and loses it before the next job starts. Between two jobs (`Looping`) the breadcrumbs on the worker's own scope go back to what they were before its first job: the log line that Laravel writes for a failed job, with the text of its exception, is not in the events of the next job.
 
+The `fail` ping of a queue job or of a scheduled task carries the first 1600 bytes of the message of the exception, in its URL. Secrets are replaced with `"[Filtered]"` there first: the user and password of a URL, a `Bearer` or `Basic` value, the value after a name such as `password=`, and card numbers. E-mail and IP addresses stay.
+
 Implement `Cronitor\Laravel\Contracts\DefinesCronitorKey` on a job to override its derived monitor key:
 
 ```php
