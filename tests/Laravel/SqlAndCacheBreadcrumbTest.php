@@ -77,7 +77,12 @@ class SqlAndCacheBreadcrumbTest extends TestCase
             'select * from "people" where "email" = ? and "id" > ?',
         ], array_column($crumbs, 'message'));
         $this->assertSame('testing', $crumbs[0]['data']['connection']);
-        $encoded = json_encode($crumbs);
+        // the timestamp and the query time of a breadcrumb are numbers of their own: search without them
+        $encoded = json_encode(array_map(static function (array $crumb): array {
+            unset($crumb['timestamp'], $crumb['data']['time_ms']);
+
+            return $crumb;
+        }, $crumbs));
         foreach (['jane@', 'joe@', 'bound-value', '41'] as $value) {
             $this->assertStringNotContainsString($value, $encoded);
         }
