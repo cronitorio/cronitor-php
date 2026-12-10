@@ -115,9 +115,10 @@ class Monitor
             return false;
         }
 
+        $hosts = IngestHosts::forPings($baseUrl);
         try {
             $queryString = $this->buildPingQuery($params);
-            $response = IngestHosts::walk(IngestHosts::forPings($baseUrl), function ($host) use ($key, $queryString) {
+            $response = IngestHosts::walk($hosts, function ($host) use ($key, $queryString) {
                 $client = new HttpClient("$host/p/$key/$this->key", $key, $this->apiVersion);
                 return $client->get("?$queryString", [
                     'timeout' => $this->ingestTimeout(),
@@ -135,7 +136,8 @@ class Monitor
         } catch (\Exception $e) {
             // rescue instances of StandardError i.e. Timeout::Error, SocketError, etc
             \error_log("Cronitor Telemetry Error: $e", 0);
-            if ($retryCount >= self::PING_RETRY_THRESHOLD) {
+            // Each host of a list gets one request. Only a single host is tried again.
+            if (count($hosts) > 1 || $retryCount >= self::PING_RETRY_THRESHOLD) {
                 return false;
             }
 

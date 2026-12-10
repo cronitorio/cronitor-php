@@ -185,7 +185,7 @@ final class MonitorTest extends TestBase
         $this->assertTrue((new \ReflectionProperty(\Cronitor\Monitor::class, 'data'))->isPublic());
     }
 
-    public function testAFailedPingBacksOffForWholeSeconds()
+    public function testAFailedPingIsRetriedOnASingleHostOnlyAndBacksOffForWholeSeconds()
     {
         // sleep() takes an int: a float with a fractional part is a deprecation on PHP 8.1+, which an
         // errors-to-exceptions handler turned into an exception thrown out of ping().
@@ -194,11 +194,19 @@ final class MonitorTest extends TestBase
             $slept[] = $seconds;
             return 0;
         });
-        test::double('Cronitor\HttpClient', ['get' => function () {
+        $requests = 0;
+        test::double('Cronitor\HttpClient', ['get' => function () use (&$requests) {
+            $requests += 1;
             throw new \Exception('connection refused');
         }]);
 
-        $this->monitor->ping(['state' => 'run']);
+        // The default hosts get one request each.
+        $this->assertFalse($this->monitor->ping(['state' => 'run']));
+        $this->assertSame(3, $requests);
+        $this->assertSame([], $slept);
+
+        $client = new \Cronitor\Client($this->apiKey, ['ingestUrl' => 'http://127.0.0.1:9']);
+        $client->monitor($this->key)->ping(['state' => 'run']);
 
         $this->assertCount(\Cronitor\Monitor::PING_RETRY_THRESHOLD, $slept);
         foreach ($slept as $seconds) {
