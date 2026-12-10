@@ -115,7 +115,7 @@ class Monitor
             return false;
         }
 
-        $hosts = IngestHosts::forPings($baseUrl);
+        $hosts = IngestHosts::forUrl($baseUrl);
         try {
             $queryString = $this->buildPingQuery($params);
             $response = IngestHosts::walk($hosts, function ($host) use ($key, $queryString) {

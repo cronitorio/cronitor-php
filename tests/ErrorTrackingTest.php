@@ -67,7 +67,7 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame([
             'ingestKey' => 'ing_abc123',
             'url' => 'https://ingest.monitor.io/e',
-            'hosts' => ['https://ingest.monitor.io', 'https://cronitor.link'],
+            'hosts' => ['https://ingest.monitor.io', 'https://cronitor.link', 'https://monitor.io'],
             'publicDsn' => 'https://ing_abc123@ingest.monitor.io/1',
         ], Ingest::credentialsFromKey(" ing_abc123\n"));
 
@@ -445,19 +445,19 @@ final class ErrorTrackingTest extends TestBase
         $client->setTransport($transport);
 
         $this->assertNull($client->captureMessage('fails'));
-        $this->assertSame(2, $attempts);
+        $this->assertSame(3, $attempts);
 
         $fail = false;
         $this->assertNull($client->captureMessage('skipped while paused'));
         $this->assertNull($client->captureException(new \RuntimeException('skipped while paused')));
-        $this->assertSame(2, $attempts);
+        $this->assertSame(3, $attempts);
 
         $pausedUntil = new \ReflectionProperty(Transport::class, 'pausedUntil');
         $this->assertEqualsWithDelta(microtime(true) + 30.0, $pausedUntil->getValue($transport), 1.0);
 
         $pausedUntil->setValue($transport, microtime(true) - 1.0);
         $this->assertIsString($client->captureMessage('sent after the pause'));
-        $this->assertSame(3, $attempts);
+        $this->assertSame(4, $attempts);
     }
 
     private function logged(callable $fn)

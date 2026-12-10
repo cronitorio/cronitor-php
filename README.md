@@ -531,7 +531,7 @@ An Error App's ingest key (`ingestKey`, `CRONITOR_INGEST_KEY`) alone sends both 
 
 `ingestUrl` (`CRONITOR_INGEST_URL`, default `https://ingest.monitor.io`) is the host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). A value without a scheme gets `https://`, and a path prefix is kept. It does not change the REST API host (`https://cronitor.io/api`).
 
-When a host gives no HTTP response (DNS failure, refused connection, TLS failure, timeout), the same request goes to the next host at once: `https://ingest.monitor.io`, then `https://cronitor.link`, then for pings `https://cronitor.io`. With an EU `ingestUrl` the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and nothing is sent to a US host. A fallback host that answered is tried first for the next 5 minutes of the process. Each host of such a list gets the request once: a request that got no response is not sent to the same host again. Any other `ingestUrl` (a proxy, a test server) is the only host, and an HTTP error response is never retried on another host.
+When a host gives no HTTP response (DNS failure, refused connection, TLS failure, timeout), the same request goes to the next host at once: `https://ingest.monitor.io`, then `https://cronitor.link`, then `https://monitor.io`, for pings and for error events alike. With an EU `ingestUrl` the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and nothing is sent to a US host. A fallback host that answered is tried first for the next 5 minutes of the process. Each host of such a list gets the request once: a request that got no response is not sent to the same host again. Any other `ingestUrl` (a proxy, a test server) is the only host, and an HTTP error response is never retried on another host.
 
 Two timeouts, in seconds, can be set. A value that is not a positive number is ignored and the default is used.
 
@@ -561,9 +561,9 @@ $cronitor = new Cronitor\Client('apiKey123', [
 
 Nothing has to change in code written for 1.6. These are the differences you may notice:
 
-- **Pings and error events go to `https://ingest.monitor.io` first.** `https://cronitor.link` (and for pings `https://cronitor.io`) is tried when a host gives no HTTP response. An `ingestUrl` of `https://eu.cronitor.link` sends to `https://eu.ingest.monitor.io` first and stays in the EU. If your network only allows listed hosts, add the new ones.
+- **Pings and error events go to `https://ingest.monitor.io` first.** `https://cronitor.link` and then `https://monitor.io` are tried when a host gives no HTTP response. An `ingestUrl` of `https://eu.cronitor.link` sends to `https://eu.ingest.monitor.io` first and stays in the EU. If your network only allows listed hosts, add the new ones.
 - **An ingest key alone sends job pings.** With no API key, `$cronitor->job()`, `$monitor->ping()` and the Laravel queue and scheduler monitoring send pings with the ingest key; before, they sent nothing.
-- **A ping that cannot connect may take longer.** Each host in the list waits up to `ingestTimeout`.
+- **A ping or an error event that cannot connect may take longer.** Each host in the list waits up to `ingestTimeout`.
 - **The constants `Cronitor\Monitor::BASE_PING_API_URL` and `BASE_FALLBACK_PING_API_URL` are deprecated.** The SDK does not read them.
 
 ### 1.6.0

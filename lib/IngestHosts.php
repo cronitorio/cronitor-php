@@ -9,10 +9,8 @@ namespace Cronitor;
  */
 class IngestHosts
 {
-    const US = ['https://ingest.monitor.io', 'https://cronitor.link'];
+    const US = ['https://ingest.monitor.io', 'https://cronitor.link', 'https://monitor.io'];
     const EU = ['https://eu.ingest.monitor.io', 'https://eu.cronitor.link'];
-    // Takes pings but no error events, and only for the US region.
-    const US_PINGS_ONLY = 'https://cronitor.io';
     const REMEMBER_SECONDS = 300;
 
     /**
@@ -22,28 +20,19 @@ class IngestHosts
     private static $answered = null;
 
     /**
-     * The hosts for error events, in order, for a base URL from Ingest::baseUrl(). A URL that is
-     * not one of Cronitor's own hosts (a proxy, a test server, another port) is the only host.
+     * The hosts for pings and error events, in order, for a base URL from Ingest::baseUrl(). The
+     * first two hosts of a region select its list. Any other URL (a proxy, a test server, another
+     * port, the last US host) is the only host.
      */
-    public static function forEvents($baseUrl)
+    public static function forUrl($baseUrl)
     {
         $url = strtolower($baseUrl);
-        if (in_array($url, self::US, true)) {
-            return self::US;
-        }
-        if (in_array($url, self::EU, true)) {
-            return self::EU;
+        foreach ([self::US, self::EU] as $hosts) {
+            if ($url === $hosts[0] || $url === $hosts[1]) {
+                return $hosts;
+            }
         }
         return [$baseUrl];
-    }
-
-    /**
-     * The hosts for pings, in order, for a base URL from Ingest::baseUrl().
-     */
-    public static function forPings($baseUrl)
-    {
-        $hosts = self::forEvents($baseUrl);
-        return $hosts === self::US ? array_merge($hosts, [self::US_PINGS_ONLY]) : $hosts;
     }
 
     /**

@@ -43,10 +43,10 @@ final class IngestHostsTest extends TestBase
         $this->assertFalse($monitor->ping());
         $this->assertSame(['https://ingest.monitor.io'], $this->hosts($urls));
 
-        $urls = $this->pings(['https://cronitor.io' => 200]);
+        $urls = $this->pings(['https://monitor.io' => 200]);
         $this->assertTrue($monitor->ping(['state' => 'run']));
         $this->assertSame(
-            ['https://ingest.monitor.io', 'https://cronitor.link', 'https://cronitor.io'],
+            ['https://ingest.monitor.io', 'https://cronitor.link', 'https://monitor.io'],
             $this->hosts($urls)
         );
         $this->assertStringStartsWith('https://ingest.monitor.io/p/api_key/nightly?state=run&', $urls[0]);
@@ -54,7 +54,7 @@ final class IngestHostsTest extends TestBase
             [$urls[0], $urls[0]],
             [
                 str_replace('https://cronitor.link', 'https://ingest.monitor.io', $urls[1]),
-                str_replace('https://cronitor.io', 'https://ingest.monitor.io', $urls[2]),
+                str_replace('https://monitor.io', 'https://ingest.monitor.io', $urls[2]),
             ]
         );
     }
@@ -70,14 +70,14 @@ final class IngestHostsTest extends TestBase
 
     public function testACustomIngestUrlHasNoFallback()
     {
-        $urls = $this->pings([]);
-        $client = new Client('api_key', ['ingestUrl' => 'https://cronitor.link:8443']);
-
-        $this->assertFalse($client->monitor('nightly')->ping());
-        $this->assertSame(['https://cronitor.link:8443'], $this->hosts($urls));
+        foreach (['https://cronitor.link:8443', 'https://monitor.io', 'https://cronitor.io'] as $ingestUrl) {
+            $urls = $this->pings([]);
+            $this->assertFalse((new Client('api_key', ['ingestUrl' => $ingestUrl]))->monitor('nightly')->ping());
+            $this->assertSame([$ingestUrl], $this->hosts($urls));
+        }
     }
 
-    public function testAnErrorEventFallsBackToTheSecondHostAndNeverToCronitorIo()
+    public function testAnErrorEventFallsBackThroughTheSameHostsAsAPing()
     {
         $urls = [];
         $client = new Client(null, ['ingestKey' => 'ing_abc123']);
@@ -87,7 +87,10 @@ final class IngestHostsTest extends TestBase
         }));
 
         $this->assertNull($client->captureMessage('no host answers'));
-        $this->assertSame(['https://ingest.monitor.io/e', 'https://cronitor.link/e'], $urls);
+        $this->assertSame(
+            ['https://ingest.monitor.io/e', 'https://cronitor.link/e', 'https://monitor.io/e'],
+            $urls
+        );
     }
 
     public function testTheNextRequestStartsAtTheHostThatAnswered()
