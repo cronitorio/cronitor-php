@@ -96,8 +96,18 @@ fclose($conn);
 $failures = [];
 foreach ($expected as $scenario => $want) {
     file_put_contents($sinkFile, '');
-    $child = proc_open("$php " . escapeshellarg(__FILE__) . ' ' . $scenario, [1 => $null, 2 => $null], $pipes, null, $env);
+    // stderr goes to a file (not a pipe, which can fill and block the child) and is shown when the scenario fails.
+    $stderrFile = tempnam(sys_get_temp_dir(), 'cronitor-smoke-stderr-');
+    $child = proc_open(
+        "$php " . escapeshellarg(__FILE__) . ' ' . $scenario,
+        [1 => $null, 2 => ['file', $stderrFile, 'w']],
+        $pipes,
+        null,
+        $env
+    );
     proc_close($child);
+    $stderr = trim((string) file_get_contents($stderrFile));
+    unlink($stderrFile);
     $requests = array_values(array_filter(array_map(function ($line) {
         return json_decode($line, true);
     }, file($sinkFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES))));
@@ -134,6 +144,7 @@ foreach ($expected as $scenario => $want) {
     echo str_pad($scenario, 10), $problems ? 'FAIL: ' . implode('; ', $problems) : 'ok', "\n";
     if ($problems) {
         $failures[] = $scenario;
+        echo "  child stderr:\n", $stderr === '' ? '    (empty)' : preg_replace('/^/m', '    ', $stderr), "\n";
     }
 }
 
