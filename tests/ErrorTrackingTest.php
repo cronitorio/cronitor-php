@@ -66,12 +66,14 @@ final class ErrorTrackingTest extends TestBase
     {
         $this->assertSame([
             'ingestKey' => 'ing_abc123',
+            'url' => 'https://ingest.monitor.io/e',
             'hosts' => ['https://ingest.monitor.io', 'https://cronitor.link'],
             'publicDsn' => 'https://ing_abc123@ingest.monitor.io/1',
         ], Ingest::credentialsFromKey(" ing_abc123\n"));
 
         $this->assertSame([
             'ingestKey' => 'dev_key',
+            'url' => 'http://localhost:9100/prefix/e',
             'hosts' => ['http://localhost:9100/prefix'],
             'publicDsn' => 'http://dev_key@localhost:9100/prefix/1',
         ], Ingest::credentialsFromKey('dev_key', 'http://localhost:9100/prefix/'));

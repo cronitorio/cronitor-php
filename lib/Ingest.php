@@ -69,9 +69,11 @@ class Ingest
             return null;
         }
         $schemeEnd = strpos($base, '://') + 3;
+        $hosts = IngestHosts::forEvents($base);
         return [
             'ingestKey' => $ingestKey,
-            'hosts' => IngestHosts::forEvents($base),
+            'url' => $hosts[0] . '/e',
+            'hosts' => $hosts,
             'publicDsn' => substr($base, 0, $schemeEnd) . $ingestKey . '@' . substr($base, $schemeEnd) . '/1',
         ];
     }

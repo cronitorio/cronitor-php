@@ -7,6 +7,10 @@ class Monitor
     use HidesKeys;
 
     const BASE_MONITOR_API_URL = 'https://cronitor.io/api/monitors';
+    /** @deprecated The SDK does not read it: the hosts of a ping come from IngestHosts. */
+    const BASE_PING_API_URL = "https://cronitor.link/p";
+    /** @deprecated The SDK does not read it: the hosts of a ping come from IngestHosts. */
+    const BASE_FALLBACK_PING_API_URL = "https://cronitor.io/p";
     const PING_RETRY_THRESHOLD = 5;
 
     public $apiKey;

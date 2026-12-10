@@ -559,12 +559,12 @@ $cronitor = new Cronitor\Client('apiKey123', [
 
 ### Unreleased
 
-These are the differences from 1.6 you may notice:
+Nothing has to change in code written for 1.6. These are the differences you may notice:
 
 - **Pings and error events go to `https://ingest.monitor.io` first.** `https://cronitor.link` (and for pings `https://cronitor.io`) is tried when a host gives no HTTP response. An `ingestUrl` of `https://eu.cronitor.link` sends to `https://eu.ingest.monitor.io` first and stays in the EU. If your network only allows listed hosts, add the new ones.
 - **An ingest key alone sends job pings.** With no API key, `$cronitor->job()`, `$monitor->ping()` and the Laravel queue and scheduler monitoring send pings with the ingest key; before, they sent nothing.
 - **A ping that cannot connect may take longer.** Each host in the list waits up to `ingestTimeout`.
-- **The constants `Cronitor\Monitor::BASE_PING_API_URL` and `BASE_FALLBACK_PING_API_URL` are removed.** Code that reads them has to stop.
+- **The constants `Cronitor\Monitor::BASE_PING_API_URL` and `BASE_FALLBACK_PING_API_URL` are deprecated.** The SDK does not read them.
 
 ### 1.6.0
 
