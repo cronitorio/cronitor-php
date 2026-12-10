@@ -553,8 +553,16 @@ class LaravelEventSubscriber
         return null;
     }
 
+    /**
+     * The identity of the logged-in user (id, e-mail, client address), only with send_default_pii.
+     * Without it nothing about the user is sent, unless the application calls setUser() itself.
+     */
     private function resolveAuthenticatedUser(Client $client): array
     {
+        if (!$client->sendDefaultPii) {
+            return [];
+        }
+
         $user = $this->authenticatedUser;
 
         if ($user === null) {
@@ -589,16 +597,14 @@ class LaravelEventSubscriber
             }
         }
 
-        if ($client->sendDefaultPii) {
-            $email = $this->extractUserEmail($user);
-            if ($email !== null && $email !== '') {
-                $userData['email'] = $email;
-            }
+        $email = $this->extractUserEmail($user);
+        if ($email !== null && $email !== '') {
+            $userData['email'] = $email;
+        }
 
-            $ip = $this->extractRequestIp();
-            if ($ip !== null && $ip !== '') {
-                $userData['ip_address'] = $ip;
-            }
+        $ip = $this->extractRequestIp();
+        if ($ip !== null && $ip !== '') {
+            $userData['ip_address'] = $ip;
         }
 
         return $userData;

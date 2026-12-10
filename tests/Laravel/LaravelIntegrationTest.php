@@ -305,8 +305,8 @@ class LaravelIntegrationTest extends TestCase
         $this->assertArrayNotHasKey('data', $event['request']);
         $this->assertArrayNotHasKey('env', $event['request']);
 
-        // User with sendDefaultPii = false: id only, no email or ip_address
-        $this->assertSame(['id' => 99], $event['user']);
+        // User with sendDefaultPii = false: nothing, not even the id
+        $this->assertArrayNotHasKey('user', $event);
 
         // Breadcrumbs: SQL (never bindings), cache, log (exception replaced by class name)
         $crumbs = $event['breadcrumbs']['values'] ?? [];
