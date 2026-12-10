@@ -216,4 +216,121 @@ final class MonologHandlerTest extends TestBase
         $client->captureMessage('later');
         $this->assertSame(['before', 'failed'], array_column($this->events[1]['breadcrumbs']['values'], 'message'));
     }
+
+    public function testOneRecordAtTheHandlerLevelIsExactlyOneEvent()
+    {
+        // The level as a name, the way a logging configuration file gives it.
+        $client = $this->client();
+        $logger = new Logger('payments');
+        $logger->pushHandler(new Handler($client, 'warning'));
+
+        $logger->notice('below the level');
+        $logger->warning('card was declined');
+
+        $this->assertCount(1, $this->events);
+        $event = $this->events[0];
+        $this->assertSame('card was declined', $event['message']['formatted']);
+        $this->assertSame('warning', $event['level']);
+        $this->assertSame('monolog.payments', $event['logger']);
+        $this->assertArrayNotHasKey('exception', $event);
+
+        if (class_exists('Monolog\\Level')) {
+            $typed = new Logger('payments');
+            $typed->pushHandler(new Handler($client, \Monolog\Level::Critical));
+            $typed->error('below the level');
+            $typed->critical('ledger is down');
+
+            $this->assertCount(2, $this->events);
+            $this->assertSame('ledger is down', $this->events[1]['message']['formatted']);
+            $this->assertSame('fatal', $this->events[1]['level']);
+        }
+    }
+
+    public function testTheSameExceptionLoggedTwiceIsSentOnce()
+    {
+        $client = $this->client();
+        $logger = new Logger('app');
+        $logger->pushHandler(new Handler($client));
+
+        $exception = new \RuntimeException('logged in two places');
+        $logger->error('repository failed', ['exception' => $exception]);
+        $logger->critical('request failed', ['exception' => $exception]);
+
+        $this->assertCount(1, $this->events);
+        $this->assertSame('error', $this->events[0]['level']);
+        $this->assertSame('logged in two places', $this->events[0]['exception']['values'][0]['value']);
+    }
+
+    public function testContextValuesThatAreNotScalarsAreSentAsData()
+    {
+        $client = $this->client();
+        $logger = new Logger('app');
+        $logger->pushHandler(new Handler($client));
+
+        $order = new \stdClass();
+        $order->id = 42;
+        $order->api_token = 'OBJECT-SECRET';
+        $logger->error('order was not exported', [
+            'order' => $order,
+            'items' => ['sku' => ['A-1', 'B-2'], 'card_number' => 'NESTED-SECRET'],
+            'bytes' => "\xff\xfe",
+            // Only a Throwable under this key makes an exception event.
+            'exception' => 'timeout after 30 seconds',
+        ]);
+
+        $this->assertCount(1, $this->events);
+        $event = $this->events[0];
+        $this->assertSame('order was not exported', $event['message']['formatted']);
+        $this->assertArrayNotHasKey('exception', $event);
+
+        $context = $event['extra']['monolog.context'];
+        $this->assertSame(['id' => 42, 'api_token' => '[Filtered]'], $context['order']);
+        $this->assertSame(['sku' => ['A-1', 'B-2'], 'card_number' => '[Filtered]'], $context['items']);
+        $this->assertIsString($context['bytes']);
+        $this->assertSame('timeout after 30 seconds', $context['exception']);
+        $this->assertStringNotContainsString('OBJECT-SECRET', json_encode($event));
+        $this->assertStringNotContainsString('NESTED-SECRET', json_encode($event));
+    }
+
+    public function testBreadcrumbHandlerSendsNoEvent()
+    {
+        $client = $this->client();
+        $logger = new Logger('orders');
+        $logger->pushHandler(new BreadcrumbHandler($client));
+
+        $logger->error('payment declined', ['exception' => new \DomainException('declined')]);
+        $logger->critical('ledger unavailable');
+
+        $this->assertCount(0, $this->events);
+        $crumbs = $client->getScope()->getBreadcrumbs();
+        $this->assertSame(['payment declined', 'ledger unavailable'], array_column($crumbs, 'message'));
+        $this->assertSame(['orders', 'orders'], array_column($crumbs, 'category'));
+        $this->assertSame(['error', 'fatal'], array_column($crumbs, 'level'));
+    }
+
+    public function testRecordsLoggedWhileAnEventIsSentAreNotCapturedOrRecorded()
+    {
+        // An HTTP layer that logs its requests to the application's logger, at a level both handlers take.
+        $client = $this->client();
+        $events = $this->events;
+        $logger = new Logger('app');
+        $client->setTransport(new Transport(function ($url, $body) use ($events, $logger) {
+            $events->append(json_decode(explode("\n", gzdecode($body))[2], true));
+            $logger->error('ingest request was slow');
+            return ['code' => 200, 'headers' => [], 'error' => null];
+        }));
+        // The breadcrumb handler is pushed last, so it gets a record first. Early Monolog 2 releases give
+        // a record to no further handler once a handler has logged while it handled that record.
+        $logger->pushHandler(new Handler($client));
+        $logger->pushHandler(new BreadcrumbHandler($client));
+
+        $logger->error('first');
+        $client->captureMessage('second');
+
+        $this->assertCount(2, $this->events);
+        $this->assertSame('first', $this->events[0]['message']['formatted']);
+        $this->assertSame('second', $this->events[1]['message']['formatted']);
+        $this->assertSame(['first'], array_column($this->events[1]['breadcrumbs']['values'], 'message'));
+        $this->assertSame(['first'], array_column($client->getScope()->getBreadcrumbs(), 'message'));
+    }
 }
