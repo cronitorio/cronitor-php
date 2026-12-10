@@ -9,6 +9,7 @@ class Capture
 
     const MAX_VALUE_LENGTH = 4000;
     const MAX_MESSAGE_LENGTH = 4000;
+    const SCRUB_MARGIN_BYTES = 1024;
     const MAX_TAGS = 50;
     const MAX_TAG_KEY_LENGTH = 64;
     const MAX_TAG_VALUE_LENGTH = 400;
@@ -119,7 +120,7 @@ class Capture
 
             $event = self::baseEvent($client, $options, 'info');
             $event['message'] = [
-                'formatted' => self::truncate(self::safeStr($message), self::MAX_MESSAGE_LENGTH),
+                'formatted' => self::scrubbedText($message, self::MAX_MESSAGE_LENGTH),
             ];
 
             $event = self::applyProcessors($client, $event);
@@ -169,7 +170,7 @@ class Capture
                 'values' => [
                     [
                         'type' => self::truncate(self::safeStr($type), self::MAX_TYPE_LENGTH),
-                        'value' => self::truncate(self::safeStr($value), self::MAX_VALUE_LENGTH),
+                        'value' => self::scrubbedText($value, self::MAX_VALUE_LENGTH),
                         'mechanism' => $mechanism,
                         'stacktrace' => [
                             'frames' => $frames,
@@ -326,6 +327,19 @@ class Capture
             return substr($cut, 0, $i);
         }
         return $cut;
+    }
+
+    /**
+     * Free text for an event: without secrets (see TextScrubber::secrets) and cut to the limit. The
+     * scrubber reads some bytes past the limit, so it also removes a secret that the cut goes through.
+     */
+    public static function scrubbedText($value, $length)
+    {
+        $text = self::safeStr($value);
+        if (strlen($text) > $length + self::SCRUB_MARGIN_BYTES) {
+            $text = substr($text, 0, $length + self::SCRUB_MARGIN_BYTES);
+        }
+        return self::truncate(TextScrubber::secrets($text), $length);
     }
 
     public static function safeStr($value)
@@ -654,7 +668,7 @@ class Capture
 
             $values[] = [
                 'type' => self::truncate(self::typeName($link), self::MAX_TYPE_LENGTH),
-                'value' => self::truncate(self::safeStr($link->getMessage()), self::MAX_VALUE_LENGTH),
+                'value' => self::scrubbedText($link->getMessage(), self::MAX_VALUE_LENGTH),
                 'mechanism' => $mech,
                 'stacktrace' => [
                     'frames' => self::extractFrames($client, $link),

@@ -195,6 +195,8 @@ Header names are normalized to lowercase with underscores converted to dashes be
 
 Sensitive keys are matched at every depth of `extra` and of breadcrumb `data`, also inside objects: an object is read the way `json_encode()` encodes it (its public properties, or the result of `jsonSerialize()`), so `['user' => $userModel]` does not send `$userModel->password`. `contexts` are filtered the same way, and a tag whose name is sensitive (`api_key`, `auth_token`, ...) is sent with the value `"[Filtered]"`. The query string of the `referer` header is filtered like the query string of the request itself.
 
+Free text is scrubbed with both settings of `sendDefaultPii`. In the message of an exception (and of each previous exception), the text of a PHP error and the text of `captureMessage`, these are replaced with `"[Filtered]"`: the user and password of a URL (`postgres://user:pass@host`), a `Bearer` or `Basic` value, the value after a name such as `password=`, `api_key:` or `?token=` (also in JSON and in `print_r` output), and card numbers. The exception object in your application is not changed. An e-mail address, an IP address, a name or other personal data in this text is sent as it is: do not put it in exception messages, or remove it in `beforeSend`.
+
 ### Monolog Integration
 
 If `monolog/monolog` (`^2.0|^3.0`) is installed, use `Cronitor\Monolog\Handler` to send log records and exceptions to Cronitor and `Cronitor\Monolog\BreadcrumbHandler` to record log entries as scope breadcrumbs:
