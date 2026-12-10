@@ -432,6 +432,15 @@ class Client
             'env' => $this->environment,
         ];
 
+        // The job runs in a copy of the scope. What it writes (user, tags, breadcrumbs) is in the
+        // events of this job and is gone when the job ends, so the next job does not send it.
+        $scopeDepth = count($this->scopeStack);
+        try {
+            $this->scopeStack[] = clone $this->getScope();
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor job scope error: ' . $e->getMessage());
+        }
+
         try {
             $callbackValue = $callback();
         } catch (Throwable $e) {
@@ -460,6 +469,9 @@ class Client
             throw $e;
         } finally {
             array_pop($this->jobStack);
+            if ($scopeDepth > 0 && count($this->scopeStack) > $scopeDepth) {
+                array_splice($this->scopeStack, $scopeDepth);
+            }
         }
 
         $this->safePing($monitor, ['state' => 'complete', 'series' => $series]);
