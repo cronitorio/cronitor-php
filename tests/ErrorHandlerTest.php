@@ -316,7 +316,7 @@ final class ErrorHandlerTest extends TestBase
             $this->markTestSkipped('zend.exception_ignore_args is On: frame variables cannot be checked.');
         }
 
-        list($client, $recorded) = $this->makeRecorderClient();
+        list($client, $recorded) = $this->makeRecorderClient(['captureFrameVars' => true]);
 
         $service = new class {
             public function charge($orderId, $apiToken, array $options)

@@ -26,7 +26,7 @@ class Client
     public $maxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
     public $beforeSend;
     public $sendDefaultPii = false;
-    public $captureFrameVars = true;
+    public $captureFrameVars = false;
     public $projectRoot;
     public $errorApps;
     public $errorGroups;
@@ -51,7 +51,7 @@ class Client
         $optMaxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
         $optBeforeSend = null;
         $optSendDefaultPii = false;
-        $optCaptureFrameVars = true;
+        $optCaptureFrameVars = false;
         $optProjectRoot = null;
         $hasProjectRootOption = false;
 

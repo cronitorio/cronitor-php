@@ -84,7 +84,7 @@ $cronitor = new Cronitor\Client(null, [
     // 'projectRoot' => '/var/www/app',                    // defaults to Composer project root
     // 'maxBreadcrumbs' => 100,                            // ring buffer size per scope
     // 'sendDefaultPii' => false,                          // include cookies, body, client IPs
-    // 'captureFrameVars' => true,                         // include reflected call arguments
+    // 'captureFrameVars' => false,                        // true: include call arguments of each frame
     // 'beforeSend' => function (array $event) { return $event; }, // return null to drop
 ]);
 ```
@@ -127,7 +127,7 @@ $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']
 
 Source context is read only from files of your project: a regular file inside `projectRoot` (links are followed first), with content and not larger than 2 MB. `projectRoot` defaults to the directory that holds `vendor/`, so files of your application and of your dependencies have source context, and a frame that names another file (`/etc/...`, `/proc/...`, a `phar://` or other stream wrapper path) is sent without source lines. If the SDK cannot find a project root, the rule about the directory does not apply; set `projectRoot` then.
 
-When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and still include reflected `vars` unless `captureFrameVars` is set to `false`.
+Call arguments are not sent by default. Set `captureFrameVars` to `true` to send them: frames then include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. Only the name of a parameter is checked: a value such as an e-mail address or a customer record in an argument called `$customer` is sent as it is, so turn the option on only when that is acceptable for your application. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and include reflected `vars` whenever `captureFrameVars` is `true`.
 
 Closures and anonymous classes are named the same way on every PHP version: a closure frame is sent as `{closure}` (PHP 8.4 names it `{closure:/path/to/file.php:12}`, older versions `App\{closure}`) and an anonymous class as `class@anonymous` or `Parent@anonymous`, without the path and line PHP appends. Cronitor groups errors by the file and function of the application frames, so the group survives a PHP upgrade, a deploy to another directory and an unrelated edit above the closure. The file and line are still in the frame.
 
