@@ -35,6 +35,16 @@ function smoke_child($scenario)
             exit(0);
         case 'fatal':
             $client->registerErrorHandlers();
+            // Runs after the SDK's shutdown handler. The parent shows this only when the scenario fails.
+            register_shutdown_function(function () {
+                fwrite(STDERR, sprintf(
+                    "after shutdown: memory_limit=%s usage=%d peak=%d last_error=%s\n",
+                    ini_get('memory_limit'),
+                    memory_get_usage(true),
+                    memory_get_peak_usage(true),
+                    json_encode(error_get_last())
+                ));
+            });
             ini_set('memory_limit', '24M');
             $hog = [];
             while (true) {
@@ -145,6 +155,10 @@ foreach ($expected as $scenario => $want) {
     if ($problems) {
         $failures[] = $scenario;
         echo "  child stderr:\n", $stderr === '' ? '    (empty)' : preg_replace('/^/m', '    ', $stderr), "\n";
+        echo '  extensions: ', implode(' ', get_loaded_extensions()), "\n";
+        foreach (['display_errors', 'log_errors', 'error_log', 'opcache.enable_cli', 'opcache.jit', 'disable_functions', 'auto_prepend_file'] as $ini) {
+            echo "  $ini=", var_export(ini_get($ini), true), "\n";
+        }
     }
 }
 
