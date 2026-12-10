@@ -34,7 +34,7 @@ class Transport
                 'CRONITOR_INGEST_TIMEOUT',
                 HttpClient::DEFAULT_INGEST_TIMEOUT
             );
-            if (!is_array($credentials) || !isset($credentials['url'], $credentials['ingestKey'])) {
+            if (!is_array($credentials) || !isset($credentials['hosts'], $credentials['ingestKey'])) {
                 return false;
             }
 
@@ -59,7 +59,7 @@ class Transport
                 return false;
             }
             $envelope = Ingest::eventEnvelope($payload, $event['event_id'], null, $credentials['publicDsn']);
-            return $this->deliver($credentials['url'], $credentials['ingestKey'], $envelope, $timeout);
+            return $this->deliver($credentials['hosts'], $credentials['ingestKey'], $envelope, $timeout);
         } catch (\Throwable $e) {
             \error_log('Cronitor could not send an event: ' . $e->getMessage(), 0);
             return false;
@@ -98,7 +98,10 @@ class Transport
         }
     }
 
-    private function deliver($url, $ingestKey, $body, $timeout)
+    /**
+     * Posts the envelope to /e on the first of the hosts that gives an HTTP response.
+     */
+    private function deliver(array $hosts, $ingestKey, $body, $timeout)
     {
         $left = $this->rateLimitedUntil - microtime(true);
         if ($left > 0.0) {
@@ -122,14 +125,18 @@ class Transport
             return false;
         }
 
+        $url = null;
         try {
-            $response = call_user_func(
-                $this->send,
-                $url,
-                $compressed,
-                Ingest::requestHeaders($ingestKey),
-                $timeout
-            );
+            $response = IngestHosts::walk($hosts, function ($host) use (&$url, $compressed, $ingestKey, $timeout) {
+                $url = $host . '/e';
+                return call_user_func(
+                    $this->send,
+                    $url,
+                    $compressed,
+                    Ingest::requestHeaders($ingestKey),
+                    $timeout
+                );
+            });
         } catch (\Throwable $e) {
             $this->reportFailure(sprintf('Cronitor could not send an envelope to %s: %s', $url, $e->getMessage()));
             $this->pauseAfterFailure();

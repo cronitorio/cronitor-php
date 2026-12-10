@@ -37,7 +37,7 @@ class ErrorCaptureTest extends TestCase
         $subscriber->handleJobFailed(new JobFailed('redis', $job, $exception));
 
         $this->assertCount(1, $sent);
-        $this->assertSame('https://eu.cronitor.link/e', $sent[0]['url']);
+        $this->assertSame('https://eu.ingest.monitor.io/e', $sent[0]['url']);
 
         $event = $this->decodeEvent($sent[0]['body']);
         $this->assertSame('production', $event['environment']);

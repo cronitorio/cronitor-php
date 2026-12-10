@@ -7,8 +7,6 @@ class Monitor
     use HidesKeys;
 
     const BASE_MONITOR_API_URL = 'https://cronitor.io/api/monitors';
-    const BASE_PING_API_URL = "https://cronitor.link/p";
-    const BASE_FALLBACK_PING_API_URL = "https://cronitor.io/p";
     const PING_RETRY_THRESHOLD = 5;
 
     public $apiKey;
@@ -97,23 +95,31 @@ class Monitor
     {
         $retryCount = isset($params['retryCount']) ? $params['retryCount'] : 0;
 
-        if (!$this->apiKey) {
-            \error_log('No API key detected. Set Cronitor.api_key or initialize Monitor with an api_key:', 0);
+        $key = $this->pingKey();
+        if ($key === null) {
+            \error_log(
+                'No API key or ingest key detected. Set apiKey or ingestKey on the Cronitor client,'
+                . ' or initialize Monitor with an API key.',
+                0
+            );
             return false;
         }
 
-        if (Ingest::baseUrl($this->ingestUrl()) === null) {
+        $baseUrl = Ingest::baseUrl($this->ingestUrl());
+        if ($baseUrl === null) {
             \error_log('Cronitor Telemetry Error: ingestUrl is not a valid URL', 0);
             return false;
         }
 
         try {
             $queryString = $this->buildPingQuery($params);
-            $client = $this->getPingClient($retryCount);
-            $response = $client->get("?$queryString", [
-                'timeout' => $this->ingestTimeout(),
-                'maxResponseBytes' => Transport::MAX_RESPONSE_BYTES,
-            ]);
+            $response = IngestHosts::walk(IngestHosts::forPings($baseUrl), function ($host) use ($key, $queryString) {
+                $client = new HttpClient("$host/p/$key/$this->key", $key, $this->apiVersion);
+                return $client->get("?$queryString", [
+                    'timeout' => $this->ingestTimeout(),
+                    'maxResponseBytes' => Transport::MAX_RESPONSE_BYTES,
+                ]);
+            });
             $responseCode = $response['code'];
 
             if ($responseCode !== 200) {
@@ -236,15 +242,6 @@ class Monitor
         }, array_keys($metrics));
     }
 
-    private function getPingClient($retryCount)
-    {
-        // The fallback host stands in for the default host only: a configured ingest URL is never left.
-        $useFallback = $retryCount > (self::PING_RETRY_THRESHOLD / 2)
-            && Ingest::baseUrl($this->ingestUrl()) === Ingest::DEFAULT_INGEST_URL;
-        $url = $useFallback ? $this->getFallbackPingApiUrl() : $this->getPingApiUrl();
-        return new HttpClient($url, $this->apiKey, $this->apiVersion);
-    }
-
     private static function apiTimeout($timeout)
     {
         return HttpClient::timeoutSeconds($timeout, 'CRONITOR_TIMEOUT', HttpClient::DEFAULT_TIMEOUT);
@@ -272,14 +269,15 @@ class Monitor
         return getenv('CRONITOR_INGEST_URL') ?: null;
     }
 
-    private function getPingApiUrl()
+    /**
+     * The key in the URL of a ping: the API key, or without one the ingest key. Null with neither.
+     */
+    private function pingKey()
     {
-        return Ingest::baseUrl($this->ingestUrl()) . "/p/$this->apiKey/$this->key";
-    }
-
-    private function getFallbackPingApiUrl()
-    {
-        return self::BASE_FALLBACK_PING_API_URL . "/$this->apiKey/$this->key";
+        if (is_string($this->apiKey) && trim($this->apiKey) !== '') {
+            return $this->apiKey;
+        }
+        return Ingest::ingestKey($this->client !== null ? $this->client->ingestKey : getenv('CRONITOR_INGEST_KEY'));
     }
 
     private function buildPingQuery($params)

@@ -63,7 +63,7 @@ class TelemetryEmitter
             return false;
         }
 
-        if ($this->apiKey() === '' || !$this->monitoringEnabled()) {
+        if (($this->apiKey() === '' && !$this->hasIngestKey()) || !$this->monitoringEnabled()) {
             return false;
         }
 

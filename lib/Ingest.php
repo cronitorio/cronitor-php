@@ -7,7 +7,7 @@ class Ingest
     const SDK_NAME = 'cronitor-php';
     const SDK_VERSION = '1.6.0';
 
-    const DEFAULT_INGEST_URL = 'https://cronitor.link';
+    const DEFAULT_INGEST_URL = 'https://ingest.monitor.io';
     const FAILURE_PAUSE = 30.0;
     const MAX_RETRY_AFTER = 60.0;
     // 200 KB of event JSON. The server puts an event in a 240 KiB queue message and stores at most 256 KiB;
@@ -48,24 +48,30 @@ class Ingest
         return "{$scheme}://{$netloc}{$prefix}";
     }
 
-    public static function credentialsFromKey($key, $ingestUrl = null)
+    /**
+     * The ingest key without the whitespace around it, or null when the value cannot be an ingest key.
+     */
+    public static function ingestKey($key)
     {
         if (!is_string($key)) {
             return null;
         }
         $ingestKey = trim($key);
         // An ingest key is a bare token, never a URL or a DSN.
-        if ($ingestKey === '' || strpbrk($ingestKey, '/@') !== false) {
-            return null;
-        }
+        return $ingestKey === '' || strpbrk($ingestKey, '/@') !== false ? null : $ingestKey;
+    }
+
+    public static function credentialsFromKey($key, $ingestUrl = null)
+    {
+        $ingestKey = self::ingestKey($key);
         $base = self::baseUrl($ingestUrl);
-        if ($base === null) {
+        if ($ingestKey === null || $base === null) {
             return null;
         }
         $schemeEnd = strpos($base, '://') + 3;
         return [
             'ingestKey' => $ingestKey,
-            'url' => $base . '/e',
+            'hosts' => IngestHosts::forEvents($base),
             'publicDsn' => substr($base, 0, $schemeEnd) . $ingestKey . '@' . substr($base, $schemeEnd) . '/1',
         ];
     }
