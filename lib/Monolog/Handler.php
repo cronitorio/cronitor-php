@@ -90,6 +90,12 @@ class Handler extends AbstractProcessingHandler
             if (!empty($recordExtra)) {
                 $extra['monolog.extra'] = $recordExtra;
             }
+            // The text of a log record: no e-mail or IP addresses unless the application set sendDefaultPii.
+            $message = Capture::scrubbedLogText(
+                $message,
+                Capture::MAX_MESSAGE_LENGTH,
+                (bool) $this->client->sendDefaultPii
+            );
             $this->client->captureMessage($message, [
                 'level' => $level,
                 'logger' => $logger,

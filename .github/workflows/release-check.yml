@@ -1,0 +1,47 @@
+name: Release check
+
+# Packagist publishes every tag as it is. This does not block a tag, it only makes a release whose
+# reported SDK version does not match the tag or the VERSION file visible right away.
+on:
+  push:
+    tags: ['*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      # The VERSION file is a second copy of the number. The test suite compares the two on every
+      # push (tests/VersionFileTest.php); this step does it once more for the tag.
+      - name: VERSION file matches Cronitor\Ingest::SDK_VERSION
+        run: |
+          sdk=$(php -r 'require "lib/Ingest.php"; echo Cronitor\Ingest::SDK_VERSION;')
+          file=$(tr -d '[:space:]' < VERSION)
+          if [ "$sdk" != "$file" ]; then
+            echo "::error::the VERSION file ($file) does not match Ingest::SDK_VERSION ($sdk)"
+            exit 1
+          fi
+          echo "the VERSION file matches Ingest::SDK_VERSION ($sdk)"
+
+      - name: Tag matches Cronitor\Ingest::SDK_VERSION
+        run: |
+          sdk=$(php -r 'require "lib/Ingest.php"; echo Cronitor\Ingest::SDK_VERSION;')
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$sdk" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Ingest::SDK_VERSION ($sdk)"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME matches Ingest::SDK_VERSION"

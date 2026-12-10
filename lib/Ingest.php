@@ -10,7 +10,9 @@ class Ingest
     const DEFAULT_INGEST_URL = 'https://cronitor.link';
     const FAILURE_PAUSE = 30.0;
     const MAX_RETRY_AFTER = 60.0;
-    const MAX_EVENT_BYTES = 921600; // 900 * 1024
+    // 200 KB of event JSON. The server puts an event in a 240 KiB queue message and stores at most 256 KiB;
+    // what does not fit is stripped or dropped there, and the SDK is still answered with HTTP 200.
+    const MAX_EVENT_BYTES = 200000;
     const TRIMMED_FRAMES = 20;
     const MAX_SANITIZED_VALUES = 100000;
     const EVENT_CONTENT_TYPE = 'application/json';
@@ -184,7 +186,7 @@ class Ingest
                 $extra['_trimmed'] = sprintf(
                     '%s: event over %d KB',
                     implode('; ', $dropped),
-                    (int) (self::MAX_EVENT_BYTES / 1024)
+                    (int) (self::MAX_EVENT_BYTES / 1000)
                 );
                 $copy['extra'] = (object) $extra;
                 $payload = self::jsonBytes($copy);

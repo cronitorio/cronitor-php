@@ -19,7 +19,29 @@ class QueueTelemetrySubscriber
     private const FAILURE_MESSAGE_LIMIT = 1600;
 
     private array $startedAt = [];
-    private bool $jobScopeActive = false;
+
+    /**
+     * Series of attempts that threw without having failed. One that is released for retry gets neither
+     * JobProcessed nor JobFailed, so its start time is dropped when the next job starts or the worker loops.
+     *
+     * @var array<int, string>
+     */
+    private array $thrownSeries = [];
+
+    /**
+     * One entry per job scope that is open, innermost last. A job can run another job inside itself
+     * (dispatchSync, the sync connection), so one flag is not enough.
+     *
+     * @var array<int, array{job: mixed, ended: bool}>
+     */
+    private array $jobScopes = [];
+
+    /**
+     * The breadcrumbs on the worker's own scope at the first Looping event, before its first job.
+     *
+     * @var array<int, array<string, mixed>>|null
+     */
+    private ?array $workerBreadcrumbs = null;
 
     public function __construct(
         private Config $config,
@@ -49,7 +71,8 @@ class QueueTelemetrySubscriber
     public function handleJobProcessing(JobProcessing $event): void
     {
         try {
-            $this->popJobScope();
+            $this->popEndedJobScopes();
+            $this->forgetThrownAttempts();
 
             $context = $this->context($event);
             if ($this->shouldIgnore($context)) {
@@ -57,7 +80,7 @@ class QueueTelemetrySubscriber
             }
 
             $this->startedAt[$context['series']] = microtime(true);
-            $this->pushJobScope($context);
+            $this->pushJobScope($context, $event->job);
 
             $this->telemetry->ping(
                 $context['key'],
@@ -94,7 +117,7 @@ class QueueTelemetrySubscriber
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor queue processed listener failed: ' . $e->getMessage());
         } finally {
-            $this->popJobScope();
+            $this->popJobScope($event->job);
         }
     }
 
@@ -136,20 +159,32 @@ class QueueTelemetrySubscriber
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor queue failed listener failed: ' . $e->getMessage());
         } finally {
-            $this->popJobScope();
+            $this->popJobScope($event->job);
         }
     }
 
     public function handleJobExceptionOccurred(object $event): void
     {
         try {
-            if (
-                property_exists($event, 'job')
-                && is_object($event->job)
-                && method_exists($event->job, 'hasFailed')
-                && $event->job->hasFailed()
-            ) {
-                $this->popJobScope();
+            if (!property_exists($event, 'job') || !is_object($event->job)) {
+                return;
+            }
+
+            if (method_exists($event->job, 'hasFailed') && $event->job->hasFailed()) {
+                $this->popJobScope($event->job);
+
+                return;
+            }
+
+            // Not cleared here: on the sync connection JobFailed follows and needs it for the duration.
+            $this->thrownSeries[] = $this->context($event)['series'];
+
+            // The job will be retried, so no JobProcessed or JobFailed follows. The worker reports the
+            // exception after this event, and that report needs the job's scope: keep it, and end it
+            // when the next job starts (or on Looping).
+            $index = $this->jobScopeIndex($event->job);
+            if ($index !== null) {
+                $this->jobScopes[$index]['ended'] = true;
             }
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor queue exception listener failed: ' . $e->getMessage());
@@ -158,22 +193,63 @@ class QueueTelemetrySubscriber
 
     public function handleLooping(object $event): void
     {
-        $this->popJobScope();
+        $this->popJobScopesFrom(0);
+        $this->forgetThrownAttempts();
+        $this->resetWorkerBreadcrumbs();
+    }
+
+    /**
+     * The worker is between two jobs. Its own scope holds what was recorded for the last job after
+     * that job's scope had ended: the log line with the exception of a failed job, for one. The next
+     * job must not start with it, so the breadcrumbs go back to what the worker had when it began to
+     * loop.
+     */
+    private function resetWorkerBreadcrumbs(): void
+    {
+        if (!$this->telemetry->hasClient()) {
+            return;
+        }
+
+        try {
+            $scope = $this->telemetry->client()->getScope();
+            if ($this->workerBreadcrumbs === null) {
+                $this->workerBreadcrumbs = $scope->getBreadcrumbs();
+
+                return;
+            }
+
+            $scope->clearBreadcrumbs();
+            foreach ($this->workerBreadcrumbs as $breadcrumb) {
+                $scope->addBreadcrumb($breadcrumb);
+            }
+        } catch (Throwable $e) {
+            $this->telemetry->logInternalError('Cronitor queue breadcrumb cleanup failed: ' . $e->getMessage());
+        }
     }
 
     public function handleWorkerStopping(object $event): void
     {
-        $this->popJobScope();
+        $this->popJobScopesFrom(0);
+        $this->forgetThrownAttempts();
     }
 
-    private function pushJobScope(array $context): void
+    private function forgetThrownAttempts(): void
+    {
+        foreach ($this->thrownSeries as $series) {
+            unset($this->startedAt[$series]);
+        }
+
+        $this->thrownSeries = [];
+    }
+
+    private function pushJobScope(array $context, $job): void
     {
         if (!$this->telemetry->hasClient() && !$this->telemetry->hasIngestKey()) {
             return;
         }
 
         $scope = $this->telemetry->client()->pushScope();
-        $this->jobScopeActive = true;
+        $this->jobScopes[] = ['job' => $job, 'ended' => false];
 
         $scope->setTag(Capture::MONITOR_TAG, $context['key']);
         $scope->setTag(Capture::SERIES_TAG, $context['series']);
@@ -193,22 +269,57 @@ class QueueTelemetrySubscriber
         }
     }
 
-    private function popJobScope(): void
+    /**
+     * Ends the scope of this job, and of any job still open inside it. Does nothing for a job that has
+     * no scope (ignored, or started before the listener was registered).
+     */
+    private function popJobScope($job): void
     {
-        if (!$this->jobScopeActive) {
-            return;
+        $index = $this->jobScopeIndex($job);
+        if ($index !== null) {
+            $this->popJobScopesFrom($index);
+        }
+    }
+
+    /**
+     * Ends the scopes of jobs that threw and were released for retry, before the next job starts.
+     */
+    private function popEndedJobScopes(): void
+    {
+        foreach ($this->jobScopes as $index => $entry) {
+            if ($entry['ended']) {
+                $this->popJobScopesFrom($index);
+
+                return;
+            }
+        }
+    }
+
+    private function jobScopeIndex($job): ?int
+    {
+        for ($index = count($this->jobScopes) - 1; $index >= 0; $index--) {
+            if ($this->jobScopes[$index]['job'] === $job) {
+                return $index;
+            }
         }
 
-        $this->jobScopeActive = false;
+        return null;
+    }
 
-        if (!$this->telemetry->hasClient()) {
-            return;
-        }
+    private function popJobScopesFrom(int $index): void
+    {
+        while (count($this->jobScopes) > $index) {
+            array_pop($this->jobScopes);
 
-        try {
-            $this->telemetry->client()->popScope();
-        } catch (Throwable $e) {
-            $this->telemetry->logInternalError('Cronitor queue scope cleanup failed: ' . $e->getMessage());
+            if (!$this->telemetry->hasClient()) {
+                continue;
+            }
+
+            try {
+                $this->telemetry->client()->popScope();
+            } catch (Throwable $e) {
+                $this->telemetry->logInternalError('Cronitor queue scope cleanup failed: ' . $e->getMessage());
+            }
         }
     }
 
@@ -312,7 +423,7 @@ class QueueTelemetrySubscriber
             }
         }
 
-        return spl_object_hash($job);
+        return (string) spl_object_id($job);
     }
 
     private function finishDuration(string $series): ?float
@@ -337,14 +448,11 @@ class QueueTelemetrySubscriber
             || in_array($context['key'], $ignored, true);
     }
 
+    /**
+     * The text of an exception for a fail ping: without secrets and cut to the length limit.
+     */
     private function truncateMessage(string $message): string
     {
-        $limit = self::FAILURE_MESSAGE_LIMIT;
-
-        if ($limit <= 0 || strlen($message) <= $limit) {
-            return $message;
-        }
-
-        return substr($message, 0, $limit);
+        return TelemetryEmitter::failureMessage($message, self::FAILURE_MESSAGE_LIMIT);
     }
 }

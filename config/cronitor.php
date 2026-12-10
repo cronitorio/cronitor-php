@@ -17,8 +17,9 @@ return [
     // Include PII fields (cookies, parsed request body, client IPs, user email) on captured error events.
     'send_default_pii' => env('CRONITOR_SEND_DEFAULT_PII', false),
 
-    // Include reflected call arguments on stack frames when PHP records them.
-    'capture_frame_vars' => env('CRONITOR_CAPTURE_FRAME_VARS', true),
+    // Include reflected call arguments on stack frames when PHP records them. Only the name of a
+    // parameter is checked for secrets: a value such as an e-mail address is sent as it is.
+    'capture_frame_vars' => env('CRONITOR_CAPTURE_FRAME_VARS', false),
 
     // Maximum number of breadcrumbs retained per scope.
     'max_breadcrumbs' => (int) env('CRONITOR_MAX_BREADCRUMBS', 100),

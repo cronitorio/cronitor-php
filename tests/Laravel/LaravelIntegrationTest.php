@@ -106,14 +106,16 @@ class LaravelIntegrationTest extends TestCase
         $this->assertSame('warning', $this->decodeEvent($this->sent[2]['body'])['level']);
         $this->assertSame('fatal', $this->decodeEvent($this->sent[3]['body'])['level']);
 
-        // Process-wide dedupe across independent Client instances and the handler.
+        // Dedupe is per client: another client (another error app) sends the same throwable, and the
+        // application's client sends it once, whether it comes from a direct call or from the handler.
         $standaloneClient = new Client(null, ['ingestKey' => 'ing_other_client']);
         $this->attachRecorderTransport($standaloneClient);
-        $sharedException = new RuntimeException('captured once across clients');
+        $sharedException = new RuntimeException('captured once per client');
         $this->assertNotNull($standaloneClient->captureException($sharedException));
-        $this->assertNull($this->app->make(Client::class)->captureException($sharedException));
+        $this->assertNull($standaloneClient->captureException($sharedException));
+        $this->assertNotNull($this->app->make(Client::class)->captureException($sharedException));
         $handler->report($sharedException);
-        $this->assertCount(5, $this->sent);
+        $this->assertCount(6, $this->sent);
     }
 
     public function testFailedQueueJobAndScheduledTaskProduceSingleEventWithContext(): void
@@ -251,12 +253,18 @@ class LaravelIntegrationTest extends TestCase
         $connection = $this->createStub(Connection::class);
         $connection->method('getName')->willReturn('mysql');
 
-        Route::post('/orders/{id}/explode', function () use ($connection) {
+        $cacheEvents = [
+            self::cacheEvent(CacheHit::class, 'orders:42', ['total' => 100]),
+            self::cacheEvent(CacheMissed::class, 'orders:99'),
+            self::cacheEvent(KeyWritten::class, 'orders:42', ['total' => 100], 60),
+            self::cacheEvent(KeyForgotten::class, 'orders:42'),
+        ];
+
+        Route::post('/orders/{id}/explode', function () use ($connection, $cacheEvents) {
             Event::dispatch(new QueryExecuted('select * from orders where id = ?', ['secret-binding'], 4.2, $connection));
-            Event::dispatch(new CacheHit('orders:42', ['total' => 100]));
-            Event::dispatch(new CacheMissed('orders:99'));
-            Event::dispatch(new KeyWritten('orders:42', ['total' => 100], 60));
-            Event::dispatch(new KeyForgotten('orders:42'));
+            foreach ($cacheEvents as $cacheEvent) {
+                Event::dispatch($cacheEvent);
+            }
             Log::warning('retrying gateway', ['exception' => new RuntimeException('inner'), 'attempt' => 2]);
 
             throw new RuntimeException('order explosion');
@@ -290,15 +298,15 @@ class LaravelIntegrationTest extends TestCase
         $this->assertStringEndsWith('/orders/42/explode', $event['request']['url']);
         $this->assertStringNotContainsString('token=abc', $event['request']['query_string']);
         $this->assertStringContainsString('token=[Filtered]', $event['request']['query_string']);
-        $this->assertStringContainsString('page=2', $event['request']['query_string']);
+        $this->assertStringContainsString('page=' . $this->queryValueWithoutPii('2'), $event['request']['query_string']);
         $this->assertArrayNotHasKey('authorization', $event['request']['headers']);
         $this->assertSame('visible', $event['request']['headers']['x-custom-header']);
         $this->assertArrayNotHasKey('cookies', $event['request']);
         $this->assertArrayNotHasKey('data', $event['request']);
         $this->assertArrayNotHasKey('env', $event['request']);
 
-        // User with sendDefaultPii = false: id only, no email or ip_address
-        $this->assertSame(['id' => 99], $event['user']);
+        // User with sendDefaultPii = false: nothing, not even the id
+        $this->assertArrayNotHasKey('user', $event);
 
         // Breadcrumbs: SQL (never bindings), cache, log (exception replaced by class name)
         $crumbs = $event['breadcrumbs']['values'] ?? [];
@@ -313,11 +321,12 @@ class LaravelIntegrationTest extends TestCase
         $this->assertStringNotContainsString('secret-binding', json_encode($byCategory['db.sql.query'][0]));
 
         $cacheMessages = array_column($byCategory['cache'] ?? [], 'message');
+        // Without sendDefaultPii the operation is sent, the key is not.
         $this->assertSame([
-            'hit: orders:42',
-            'missed: orders:99',
-            'written: orders:42',
-            'forgotten: orders:42',
+            'hit: [Filtered]',
+            'missed: [Filtered]',
+            'written: [Filtered]',
+            'forgotten: [Filtered]',
         ], $cacheMessages);
 
         $logCrumb = $byCategory['log'][0] ?? null;
@@ -384,6 +393,16 @@ class LaravelIntegrationTest extends TestCase
                 return ['code' => 200, 'headers' => []];
             }
         ));
+    }
+
+    /**
+     * Laravel 11 added a leading $storeName argument to the cache event constructors.
+     */
+    private static function cacheEvent(string $class, string $key, ...$rest): object
+    {
+        $first = (new \ReflectionMethod($class, '__construct'))->getParameters()[0]->getName();
+
+        return $first === 'storeName' ? new $class('array', $key, ...$rest) : new $class($key, ...$rest);
     }
 
     private function decodeEvent(string $gzippedEnvelope): array

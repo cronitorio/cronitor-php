@@ -1,0 +1,81 @@
+name: Laravel
+
+# In a file of its own so that test.yml stays identical on the branch without the Laravel integration.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  COMPOSER_NO_INTERACTION: 1
+
+jobs:
+  laravel:
+    name: Laravel ${{ matrix.laravel }} / PHP ${{ matrix.php-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only pairs that the Laravel release supports: 10 runs on PHP 8.1 to 8.3, 11 on 8.2 to 8.4,
+        # 12 on 8.2 to 8.5, 13 on 8.3 and later.
+        include:
+          - { laravel: '10', testbench: '8', phpunit: '^10.5', php-version: '8.1' }
+          - { laravel: '11', testbench: '9', phpunit: '^10.5', php-version: '8.2' }
+          - { laravel: '12', testbench: '10', phpunit: '^11.5', php-version: '8.3' }
+          - { laravel: '13', testbench: '11', phpunit: '^12.0', php-version: '8.4' }
+          - { laravel: '13', testbench: '11', phpunit: '^12.0', php-version: '8.6' }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: curl, json, zlib, mbstring, pdo_sqlite
+          coverage: none
+          # setup-php installs php.ini-production, where zend.exception_ignore_args=On removes the arguments
+          # from stack traces, and with them the frame variables these tests look at.
+          ini-values: zend.exception_ignore_args=Off
+
+      # AspectMock (PHPUnit 9, Symfony < 7) keeps the default dev tree on Laravel 10. tests/Laravel does not
+      # use it, so it is dropped here to reach the other supported majors.
+      - name: Select Laravel ${{ matrix.laravel }}
+        run: |
+          composer remove --dev --no-update codeception/aspect-mock friendsofphp/php-cs-fixer
+          composer require --dev --no-update \
+            "laravel/framework:^${{ matrix.laravel }}.0" \
+            "orchestra/testbench:^${{ matrix.testbench }}.0" \
+            "phpunit/phpunit:${{ matrix.phpunit }}"
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-laravel-${{ runner.os }}-${{ matrix.php-version }}-${{ matrix.laravel }}-${{ hashFiles('composer.json') }}
+          restore-keys: |
+            composer-laravel-${{ runner.os }}-${{ matrix.php-version }}-${{ matrix.laravel }}-
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-progress
+
+      - name: Show resolved versions
+        run: composer show | grep -E '^(laravel/framework|orchestra/testbench|phpunit/phpunit|monolog/monolog) '
+
+      - name: Run Laravel test suite
+        run: vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Laravel

@@ -6,6 +6,7 @@ use Cronitor\Capture;
 use Cronitor\Client;
 use Cronitor\Monitor;
 use Cronitor\Monolog\Handler as MonologHandler;
+use Cronitor\TextScrubber;
 use Illuminate\Config\Repository as Config;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Container\Container as ContainerContract;
@@ -15,6 +16,9 @@ use Throwable;
 
 class TelemetryEmitter
 {
+    /** Bytes that the scrubber reads past the length limit of a fail ping message. */
+    private const SCRUB_MARGIN_BYTES = 1024;
+
     /** @var array<int, callable(Client): void> */
     private array $clientInitializers = [];
 
@@ -27,6 +31,25 @@ class TelemetryEmitter
         private ?Client $client = null,
         private ?ContainerContract $app = null
     ) {
+    }
+
+    /**
+     * The text of an exception for a fail ping: without secrets (see TextScrubber::secrets), then cut
+     * to $limit bytes. The scrubber reads some bytes past the limit, so it also removes a secret that
+     * the cut goes through. E-mail and IP addresses stay.
+     */
+    public static function failureMessage(string $message, int $limit): string
+    {
+        try {
+            if ($limit > 0 && strlen($message) > $limit + self::SCRUB_MARGIN_BYTES) {
+                $message = substr($message, 0, $limit + self::SCRUB_MARGIN_BYTES);
+            }
+            $message = (string) TextScrubber::secrets($message);
+
+            return $limit > 0 && strlen($message) > $limit ? substr($message, 0, $limit) : $message;
+        } catch (Throwable $e) {
+            return '[Filtered]';
+        }
     }
 
     public function ping(
@@ -131,7 +154,7 @@ class TelemetryEmitter
             'captureExceptions' => (bool) $this->config->get('cronitor.capture_exceptions', true),
             'projectRoot' => $this->projectRoot(),
             'sendDefaultPii' => (bool) $this->config->get('cronitor.send_default_pii', false),
-            'captureFrameVars' => (bool) $this->config->get('cronitor.capture_frame_vars', true),
+            'captureFrameVars' => (bool) $this->config->get('cronitor.capture_frame_vars', false),
             'maxBreadcrumbs' => max(0, (int) $this->config->get('cronitor.max_breadcrumbs', 100)),
         ];
 
@@ -215,7 +238,10 @@ class TelemetryEmitter
         }
 
         self::$loggingWarning = true;
-        $suppressMonolog = class_exists(MonologHandler::class, false);
+        // Not only when the handler class is loaded: the cronitor log channel is built for the first
+        // record it gets, so the first warning of a process would pass. Loading the class needs Monolog.
+        $suppressMonolog = class_exists(MonologHandler::class, false)
+            || class_exists(\Monolog\Handler\AbstractProcessingHandler::class);
         if ($suppressMonolog) {
             MonologHandler::beginSuppress();
         }

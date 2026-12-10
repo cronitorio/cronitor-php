@@ -4,8 +4,11 @@ namespace Cronitor\Laravel\Errors;
 
 use Cronitor\Capture;
 use Cronitor\Client;
+use Cronitor\Laravel\Support\SqlText;
 use Cronitor\Laravel\Telemetry\TelemetryEmitter;
 use Cronitor\RequestData;
+use Cronitor\Scope;
+use Cronitor\TextScrubber;
 use Illuminate\Auth\Events\Authenticated;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -26,6 +29,9 @@ use Throwable;
 
 class LaravelEventSubscriber
 {
+    private const LOG_SCRUB_MARGIN_BYTES = 1024;
+    private const MAX_LOG_VALUE_SCAN_BYTES = 16384;
+
     /** @var array<int, string> */
     private array $commandStack = [];
     private ?object $authenticatedUser = null;
@@ -369,7 +375,8 @@ class LaravelEventSubscriber
                 'type' => 'default',
                 'category' => 'db.sql.query',
                 'level' => 'info',
-                'message' => (string) $event->sql,
+                // no literal values: the statement with "?" in place of strings and numbers
+                'message' => SqlText::maskLiterals((string) $event->sql, Scope::MAX_BREADCRUMB_MESSAGE_BYTES),
                 'data' => $data,
             ]);
         } catch (Throwable $e) {
@@ -418,12 +425,14 @@ class LaravelEventSubscriber
                 $data['exception'] = Capture::typeName($data['exception']);
             }
 
+            // Log text: no secrets, and no e-mail or IP addresses unless send_default_pii is on.
+            $pii = (bool) $client->sendDefaultPii;
             $client->addBreadcrumb([
                 'type' => 'default',
                 'category' => 'log',
                 'level' => self::mapLogLevel((string) $event->level),
-                'message' => (string) $event->message,
-                'data' => $data,
+                'message' => self::logText((string) $event->message, $pii),
+                'data' => self::logData($data, $pii),
             ]);
         } catch (Throwable $e) {
             $this->telemetry->logInternalError('Cronitor log breadcrumb listener failed: ' . $e->getMessage());
@@ -511,7 +520,10 @@ class LaravelEventSubscriber
                 return;
             }
 
-            $keyStr = is_string($key) ? $key : Capture::safeStr($key);
+            // A cache key often holds an id or an e-mail address: it is sent only with send_default_pii.
+            $keyStr = $client->sendDefaultPii
+                ? (is_string($key) ? $key : Capture::safeStr($key))
+                : '[Filtered]';
 
             $client->addBreadcrumb([
                 'type' => 'default',
@@ -553,8 +565,16 @@ class LaravelEventSubscriber
         return null;
     }
 
+    /**
+     * The identity of the logged-in user (id, e-mail, client address), only with send_default_pii.
+     * Without it nothing about the user is sent, unless the application calls setUser() itself.
+     */
     private function resolveAuthenticatedUser(Client $client): array
     {
+        if (!$client->sendDefaultPii) {
+            return [];
+        }
+
         $user = $this->authenticatedUser;
 
         if ($user === null) {
@@ -589,16 +609,14 @@ class LaravelEventSubscriber
             }
         }
 
-        if ($client->sendDefaultPii) {
-            $email = $this->extractUserEmail($user);
-            if ($email !== null && $email !== '') {
-                $userData['email'] = $email;
-            }
+        $email = $this->extractUserEmail($user);
+        if ($email !== null && $email !== '') {
+            $userData['email'] = $email;
+        }
 
-            $ip = $this->extractRequestIp();
-            if ($ip !== null && $ip !== '') {
-                $userData['ip_address'] = $ip;
-            }
+        $ip = $this->extractRequestIp();
+        if ($ip !== null && $ip !== '') {
+            $userData['ip_address'] = $ip;
         }
 
         return $userData;
@@ -688,6 +706,43 @@ class LaravelEventSubscriber
         }
 
         return false;
+    }
+
+    /**
+     * The message of a log record for a breadcrumb. The scrubber reads some bytes past the limit of a
+     * breadcrumb message, so it also removes a secret or an address that the cut goes through.
+     */
+    private static function logText(string $message, bool $sendDefaultPii): string
+    {
+        $limit = Scope::MAX_BREADCRUMB_MESSAGE_BYTES;
+        if (strlen($message) > $limit + self::LOG_SCRUB_MARGIN_BYTES) {
+            $message = substr($message, 0, $limit + self::LOG_SCRUB_MARGIN_BYTES);
+        }
+
+        return Capture::truncate((string) TextScrubber::logText($message, $sendDefaultPii), $limit);
+    }
+
+    /**
+     * The context of a log record for breadcrumb data: sensitive keys filtered, and the string values
+     * without e-mail and IP addresses unless send_default_pii is on.
+     *
+     * @param array<mixed> $data
+     * @return array<mixed>
+     */
+    private static function logData(array $data, bool $sendDefaultPii): array
+    {
+        $data = RequestData::scrubExtra($data);
+        if (!$sendDefaultPii) {
+            array_walk_recursive($data, static function (&$value): void {
+                if (is_string($value)) {
+                    $value = strlen($value) > self::MAX_LOG_VALUE_SCAN_BYTES
+                        ? TextScrubber::addresses(substr($value, 0, self::MAX_LOG_VALUE_SCAN_BYTES)) . '...'
+                        : TextScrubber::addresses($value);
+                }
+            });
+        }
+
+        return $data;
     }
 
     private static function mapLogLevel(string $level): string

@@ -6,6 +6,8 @@ use Throwable;
 
 class Client
 {
+    use HidesKeys;
+
     const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
@@ -24,13 +26,13 @@ class Client
     public $maxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
     public $beforeSend;
     public $sendDefaultPii = false;
-    public $captureFrameVars = true;
+    public $captureFrameVars = false;
     public $projectRoot;
     public $errorApps;
     public $errorGroups;
 
-    private static $capturedWeakMap = null;
-    private static $capturedThrowables = [];
+    private $capturedWeakMap = null;
+    private $capturedThrowables = [];
 
     private $transport;
     private $jobStack = [];
@@ -51,7 +53,7 @@ class Client
         $optMaxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
         $optBeforeSend = null;
         $optSendDefaultPii = false;
-        $optCaptureFrameVars = true;
+        $optCaptureFrameVars = false;
         $optProjectRoot = null;
         $hasProjectRootOption = false;
 
@@ -309,7 +311,8 @@ class Client
     }
 
     /**
-     * Records that a throwable was captured process-wide, so no client sends it a second time.
+     * Records that this client captured a throwable, so it does not send it a second time.
+     * Another client (another error app) is not affected.
      * Uses WeakMap on PHP 8+, with a bounded WeakReference/array fallback on PHP 7.x.
      */
     public function rememberCaptured($throwable)
@@ -318,28 +321,28 @@ class Client
             return;
         }
         if (class_exists('WeakMap', false)) {
-            if (self::$capturedWeakMap === null) {
-                self::$capturedWeakMap = new \WeakMap();
+            if ($this->capturedWeakMap === null) {
+                $this->capturedWeakMap = new \WeakMap();
             }
-            self::$capturedWeakMap[$throwable] = true;
+            $this->capturedWeakMap[$throwable] = true;
             return;
         }
         if ($this->wasCaptured($throwable)) {
             return;
         }
         if (class_exists('WeakReference', false)) {
-            self::$capturedThrowables = array_values(array_filter(
-                self::$capturedThrowables,
+            $this->capturedThrowables = array_values(array_filter(
+                $this->capturedThrowables,
                 function ($entry) {
                     return !($entry instanceof \WeakReference) || $entry->get() !== null;
                 }
             ));
-            self::$capturedThrowables[] = \WeakReference::create($throwable);
+            $this->capturedThrowables[] = \WeakReference::create($throwable);
         } else {
-            self::$capturedThrowables[] = $throwable;
+            $this->capturedThrowables[] = $throwable;
         }
-        if (count(self::$capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
-            array_shift(self::$capturedThrowables);
+        if (count($this->capturedThrowables) > self::MAX_REMEMBERED_THROWABLES) {
+            array_shift($this->capturedThrowables);
         }
     }
 
@@ -349,9 +352,9 @@ class Client
             return false;
         }
         if (class_exists('WeakMap', false)) {
-            return self::$capturedWeakMap !== null && isset(self::$capturedWeakMap[$throwable]);
+            return $this->capturedWeakMap !== null && isset($this->capturedWeakMap[$throwable]);
         }
-        foreach (self::$capturedThrowables as $entry) {
+        foreach ($this->capturedThrowables as $entry) {
             $captured = $entry instanceof \WeakReference ? $entry->get() : $entry;
             if ($captured === $throwable) {
                 return true;
@@ -469,6 +472,31 @@ class Client
     /**
      * @throws Throwable
      */
+    const MAX_PING_MESSAGE_BYTES = 1600;
+
+    /**
+     * The text of an exception for a fail ping: its last 1600 bytes, without secrets (see
+     * TextScrubber::secrets). The scrubber reads some bytes before the cut, so it also removes a
+     * secret that the cut goes through.
+     */
+    private static function pingMessage($message)
+    {
+        try {
+            $message = Capture::safeStr($message);
+            $window = self::MAX_PING_MESSAGE_BYTES + Capture::SCRUB_MARGIN_BYTES;
+            if (strlen($message) > $window) {
+                $message = substr($message, -$window);
+            }
+            $message = (string) TextScrubber::secrets($message);
+
+            return strlen($message) > self::MAX_PING_MESSAGE_BYTES
+                ? substr($message, -self::MAX_PING_MESSAGE_BYTES)
+                : $message;
+        } catch (Throwable $e) {
+            return '[Filtered]';
+        }
+    }
+
     public function job($key, $callback, $options = [])
     {
         $monitor = $this->monitor($key);
@@ -481,14 +509,21 @@ class Client
             'env' => $this->environment,
         ];
 
+        // The job runs in a copy of the scope. What it writes (user, tags, breadcrumbs) is in the
+        // events of this job and is gone when the job ends, so the next job does not send it.
+        $scopeDepth = count($this->scopeStack);
+        try {
+            $this->scopeStack[] = clone $this->getScope();
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor job scope error: ' . $e->getMessage());
+        }
+
         try {
             $callbackValue = $callback();
         } catch (Throwable $e) {
-            $message = $e->getMessage();
-            $truncatedMessage = substr($message, abs(min(0, 1600 - strlen($message))));
             $this->safePing($monitor, [
                 'state' => 'fail',
-                'message' => $truncatedMessage,
+                'message' => self::pingMessage($e->getMessage()),
                 'series' => $series,
             ]);
 
@@ -509,6 +544,9 @@ class Client
             throw $e;
         } finally {
             array_pop($this->jobStack);
+            if ($scopeDepth > 0 && count($this->scopeStack) > $scopeDepth) {
+                array_splice($this->scopeStack, $scopeDepth);
+            }
         }
 
         $this->safePing($monitor, ['state' => 'complete', 'series' => $series]);
