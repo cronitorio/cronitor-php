@@ -132,9 +132,10 @@ final class ScrubTest extends TestBase
         ]);
 
         $this->assertSame(
-            'https://shop.example.com/reset?token=[Filtered]&page=2&code=[Filtered]#access_token=[Filtered]',
+            'https://shop.example.com/reset?token=[Filtered]&page=2&code=[Filtered]',
             $request['headers']['referer']
         );
+        $this->assertStringNotContainsString('FRAGMENT-SECRET', json_encode($request));
         $this->assertSame('CronitorTest/1.0', $request['headers']['user-agent']);
 
         $fromGlobals = RequestData::fromGlobals([

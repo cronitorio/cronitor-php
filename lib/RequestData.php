@@ -46,6 +46,14 @@ class RequestData
         'fly-client-ip' => true,
     ];
 
+    const URL_HEADERS = [
+        'referer' => true,
+        'referrer' => true,
+        'origin' => true,
+        'location' => true,
+        'content-location' => true,
+    ];
+
     public static function isSensitiveKey($key, $matchExactCode = false)
     {
         if (!is_string($key) || $key === '') {
@@ -228,6 +236,10 @@ class RequestData
         if ($hashPos !== false) {
             $cleanUrl = substr($cleanUrl, 0, $hashPos);
         }
+        if (strpos($cleanUrl, '@') !== false) {
+            $withoutUserinfo = preg_replace(TextScrubber::USERINFO_REGEX, '://', $cleanUrl);
+            $cleanUrl = is_string($withoutUserinfo) ? $withoutUserinfo : '[Filtered]';
+        }
 
         $filteredHeaders = [];
         foreach ($headers as $name => $value) {
@@ -254,8 +266,8 @@ class RequestData
             } else {
                 $filteredHeaders[$lower] = Capture::safeStr($value);
             }
-            if ($lower === 'referer' || $lower === 'referrer') {
-                $filteredHeaders[$lower] = self::filterUrlQuery($filteredHeaders[$lower]);
+            if (self::holdsUrl($lower, $filteredHeaders[$lower])) {
+                $filteredHeaders[$lower] = self::filterUrl($filteredHeaders[$lower]);
             }
         }
 
@@ -337,21 +349,48 @@ class RequestData
     }
 
     /**
-     * A URL with its query string (and a query-like fragment) filtered like the query string of the request.
+     * A header value is filtered as a URL when it holds an absolute URL, or when it is a path with a query
+     * (X-Original-Url, X-Rewrite-Url and X-Forwarded-Uri carry one). The check reads the value, not only
+     * a list of header names.
      */
-    private static function filterUrlQuery($url)
+    private static function holdsUrl($name, $value)
     {
-        $fragment = '';
+        if (!is_string($value) || $value === '') {
+            return false;
+        }
+        if (strpos($value, '://') !== false) {
+            return true;
+        }
+        if (strpos($value, '?') === false) {
+            return isset(self::URL_HEADERS[$name]) && strpos($value, '#') !== false;
+        }
+
+        return $value[0] === '/' || isset(self::URL_HEADERS[$name]);
+    }
+
+    /**
+     * A URL without userinfo and without fragment, with its query string filtered like the query string
+     * of the request.
+     */
+    public static function filterUrl($url)
+    {
+        if (!is_string($url) || $url === '') {
+            return '';
+        }
+        $url = preg_replace(TextScrubber::USERINFO_REGEX, '://', $url);
+        if (!is_string($url)) {
+            return '[Filtered]';
+        }
         $hashPos = strpos($url, '#');
         if ($hashPos !== false) {
-            $fragment = '#' . self::filterQueryString(substr($url, $hashPos + 1));
             $url = substr($url, 0, $hashPos);
         }
         $queryPos = strpos($url, '?');
         if ($queryPos !== false) {
             $url = substr($url, 0, $queryPos + 1) . self::filterQueryString(substr($url, $queryPos + 1));
         }
-        return $url . $fragment;
+
+        return $url;
     }
 
     private static function scrubTopLevelBody($data, $contentType = '')
