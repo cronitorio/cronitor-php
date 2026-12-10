@@ -12,6 +12,7 @@ class Client
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
     const MAX_REMEMBERED_THROWABLES = 16;
+    const MAX_PING_MESSAGE_BYTES = 1600;
     public $config;
     public $apiKey;
     public $apiVersion;
@@ -422,6 +423,29 @@ class Client
     /**
      * @throws Throwable
      */
+    /**
+     * The text of an exception for a fail ping: its last 1600 bytes, without secrets (see
+     * TextScrubber::secrets). The scrubber reads some bytes before the cut, so it also removes a
+     * secret that the cut goes through.
+     */
+    private static function pingMessage($message)
+    {
+        try {
+            $message = Capture::safeStr($message);
+            $window = self::MAX_PING_MESSAGE_BYTES + Capture::SCRUB_MARGIN_BYTES;
+            if (strlen($message) > $window) {
+                $message = substr($message, -$window);
+            }
+            $message = (string) TextScrubber::secrets($message);
+
+            return strlen($message) > self::MAX_PING_MESSAGE_BYTES
+                ? substr($message, -self::MAX_PING_MESSAGE_BYTES)
+                : $message;
+        } catch (Throwable $e) {
+            return '[Filtered]';
+        }
+    }
+
     public function job($key, $callback, $options = [])
     {
         $monitor = $this->monitor($key);
@@ -446,11 +470,9 @@ class Client
         try {
             $callbackValue = $callback();
         } catch (Throwable $e) {
-            $message = $e->getMessage();
-            $truncatedMessage = substr($message, abs(min(0, 1600 - strlen($message))));
             $this->safePing($monitor, [
                 'state' => 'fail',
-                'message' => $truncatedMessage,
+                'message' => self::pingMessage($e->getMessage()),
                 'series' => $series,
             ]);
 

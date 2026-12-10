@@ -221,6 +221,8 @@ $logger->pushHandler(new Handler($cronitor, Logger::ERROR));
 
 When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time. A capture only counts once Cronitor accepted the event: one that `beforeSend` or an event processor dropped, or whose send failed, does not.
 
+The `fail` ping carries the last 1600 bytes of the message of the throwable, in its URL. Secrets are replaced with `"[Filtered]"` there first, as in the text of an event: the user and password of a URL, a `Bearer` or `Basic` value, the value after a name such as `password=`, and card numbers. E-mail and IP addresses stay. A `message` that your code passes to `$monitor->ping()` itself is sent as it is.
+
 The callback runs in a copy of the scope. A user, tag, context, extra value or breadcrumb that the callback sets is in the events of that job, and is gone when the job ends: the next job of the same process does not send it. What the code around the job set before stays visible inside the job.
 
 Auto-capture defaults to `true`. Disable it globally or per job:
