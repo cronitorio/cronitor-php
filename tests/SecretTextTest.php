@@ -73,4 +73,40 @@ final class SecretTextTest extends TestBase
             $this->assertLessThanOrEqual(\Cronitor\Capture::MAX_VALUE_LENGTH, strlen($value));
         }
     }
+
+    public function testBreadcrumbMessagesAreScrubbed()
+    {
+        $client = $this->client(['sendDefaultPii' => true]);
+        $logger = new \Monolog\Logger('app');
+        $logger->pushHandler(new \Cronitor\Monolog\BreadcrumbHandler($client));
+
+        $logger->info(self::TEXT);
+        $client->addBreadcrumb(['category' => 'shop', 'message' => 'checkout with api_key=sk_live_abc123']);
+        $client->captureMessage('probe', ['breadcrumbs' => [['message' => 'retry with secret: s3cr3t']]]);
+
+        $messages = array_column($this->events[0]['breadcrumbs']['values'], 'message');
+        $this->assertSame(
+            [self::SCRUBBED, 'checkout with api_key=[Filtered]', 'retry with secret: [Filtered]'],
+            $messages
+        );
+    }
+
+    public function testBreadcrumbMessagesAreScrubbedWithTheDefaultSettings()
+    {
+        $client = $this->client();
+        $logger = new \Monolog\Logger('app');
+        $logger->pushHandler(new \Cronitor\Monolog\BreadcrumbHandler($client));
+
+        $logger->warning(self::TEXT);
+        $secret = str_repeat('Zx9', 60);
+        $logger->warning(str_repeat('a', \Cronitor\Scope::MAX_BREADCRUMB_MESSAGE_BYTES - 40) . ' password=' . $secret);
+        $client->captureMessage('probe');
+
+        $messages = array_column($this->events[0]['breadcrumbs']['values'], 'message');
+        $this->assertCount(2, $messages);
+        $this->assertDoesNotMatchRegularExpression(self::SECRETS, $messages[0]);
+        $this->assertStringContainsString('cb?token=[Filtered] card [Filtered]', $messages[0]);
+        $this->assertStringNotContainsString('Zx9', $messages[1]);
+        $this->assertLessThanOrEqual(\Cronitor\Scope::MAX_BREADCRUMB_MESSAGE_BYTES, strlen($messages[1]));
+    }
 }
