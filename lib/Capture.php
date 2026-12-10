@@ -23,6 +23,7 @@ class Capture
     const MAX_LINE_LENGTH = 1000;
     const CONTEXT_LINES = 5;
     const MAX_CACHED_SOURCE_FILES = 8;
+    const MAX_SOURCE_FILE_BYTES = 2097152;
     const MAX_VAR_STRING_LENGTH = 200;
     const MAX_VAR_KEY_LENGTH = 100;
     const MAX_VAR_ARRAY_DEPTH = 2;
@@ -781,7 +782,7 @@ class Capture
     private static function buildFrame(Client $client, $file, $lineno, $function, ?array $traceEntry = null)
     {
         $absPath = ($file !== null && $file !== '') ? $file : '[internal]';
-        $context = self::sourceContext($absPath, $lineno);
+        $context = self::sourceContext($absPath, $lineno, $client->projectRoot);
         $normalizedFunction = self::normalizeFunction($function);
 
         $frame = [
@@ -1090,7 +1091,7 @@ class Capture
         return true;
     }
 
-    private static function sourceContext($absPath, $lineno)
+    private static function sourceContext($absPath, $lineno, $projectRoot = null)
     {
         $empty = [
             'pre_context' => [],
@@ -1101,7 +1102,7 @@ class Capture
         if ($absPath === '' || $absPath === '[internal]' || !$lineno || $lineno < 1) {
             return $empty;
         }
-        $lines = self::sourceLines($absPath);
+        $lines = self::sourceLines($absPath, $projectRoot);
         if ($lines === false || $lineno > count($lines)) {
             return $empty;
         }
@@ -1127,17 +1128,44 @@ class Capture
      * The lines of a source file, or false. The files read last are kept while one event is built,
      * because the frames of a stack trace keep returning to the same few files.
      */
-    private static function sourceLines($absPath)
+    private static function sourceLines($absPath, $projectRoot = null)
     {
         if (!array_key_exists($absPath, self::$sourceFiles)) {
             if (count(self::$sourceFiles) >= self::MAX_CACHED_SOURCE_FILES) {
                 array_shift(self::$sourceFiles);
             }
-            self::$sourceFiles[$absPath] = is_file($absPath) && is_readable($absPath)
+            self::$sourceFiles[$absPath] = self::isReadableSource($absPath, $projectRoot)
                 ? @file($absPath, FILE_IGNORE_NEW_LINES)
                 : false;
         }
         return self::$sourceFiles[$absPath];
+    }
+
+    /**
+     * The file name of a frame comes from the throwable, and code can build a throwable with any
+     * file name. Source lines are read only from a regular file that has content, is not larger
+     * than MAX_SOURCE_FILE_BYTES and, when the project root is known, is inside it (after links are
+     * followed). A name with a stream wrapper ("phar://", "php://") is not read.
+     */
+    private static function isReadableSource($absPath, $projectRoot)
+    {
+        if (!is_string($absPath) || strpos($absPath, '://') !== false || strpos($absPath, "\0") !== false) {
+            return false;
+        }
+        $real = @realpath($absPath);
+        if ($real === false || !@is_file($real) || !@is_readable($real)) {
+            return false;
+        }
+        if (is_string($projectRoot) && $projectRoot !== '') {
+            $root = @realpath($projectRoot);
+            $root = rtrim($root !== false ? $root : $projectRoot, '/\\');
+            if (strncmp($real, $root . DIRECTORY_SEPARATOR, strlen($root) + 1) !== 0) {
+                return false;
+            }
+        }
+        // A file of /proc has the size 0 and is not source code.
+        $size = @filesize($real);
+        return is_int($size) && $size > 0 && $size <= self::MAX_SOURCE_FILE_BYTES;
     }
 
     private static function hostname()
