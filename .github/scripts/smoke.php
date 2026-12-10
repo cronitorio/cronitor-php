@@ -163,27 +163,6 @@ foreach ($expected as $scenario => $want) {
         echo "  child: $exit\n";
         echo "  child stderr:\n", $stderr === '' ? '    (empty)' : preg_replace('/^/m', '    ', $stderr), "\n";
         echo '  extensions: ', implode(' ', get_loaded_extensions()), "\n";
-        // TEMPORARY probe, to be removed: does a plain script (no SDK) run its shutdown function after an OOM here?
-        $probeFile = tempnam(sys_get_temp_dir(), 'probe-') . '.php';
-        file_put_contents($probeFile, '<?php register_shutdown_function(function () { fwrite(STDERR, "probe: shutdown ran, display_errors=" . var_export(ini_get("display_errors"), true) . "\n"); });'
-            . ' if (getenv("PROBE_SET")) { ini_set("memory_limit", "24M"); } $h = []; while (true) { $h[] = str_repeat("x", 1024) . count($h); }');
-        $bin = escapeshellarg(PHP_BINARY);
-        foreach ([
-            'ini_set' => "PROBE_SET=1 $bin $probeFile",
-            'ini_set, env -i' => "env -i PROBE_SET=1 $bin $probeFile",
-            '-d memory_limit' => "$bin -d memory_limit=24M $probeFile",
-            '-n -d memory_limit' => "$bin -n -d memory_limit=24M $probeFile",
-            'ini_set, display off, log off' => "PROBE_SET=1 $bin -d display_errors=0 -d log_errors=0 $probeFile",
-            '--ini' => "$bin --ini",
-            '--ini, env -i' => "env -i $bin --ini",
-            'version' => "$bin -v",
-        ] as $label => $command) {
-            $output = [];
-            exec("$command 2>&1 >/dev/null | head -c 600", $output);
-            exec("$command >/dev/null 2>&1", $unused, $code);
-            echo "  probe [$label] exit $code: ", implode(' | ', $output), "\n";
-        }
-        echo '  env: ', implode(' ', array_keys(getenv())), "\n";
         foreach (['display_errors', 'log_errors', 'error_log', 'opcache.enable_cli', 'opcache.jit', 'disable_functions', 'auto_prepend_file'] as $ini) {
             echo "  $ini=", var_export(ini_get($ini), true), "\n";
         }
