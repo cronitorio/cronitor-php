@@ -5,3 +5,4 @@
 .phpunit.result.cache
 cache
 composer.lock
+/cronitor.yaml

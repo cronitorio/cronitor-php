@@ -18,6 +18,10 @@
     <testsuites>
         <testsuite name="core">
             <directory suffix="Test.php">./tests/</directory>
+            <exclude>./tests/Laravel</exclude>
+        </testsuite>
+        <testsuite name="laravel">
+            <directory suffix="Test.php">./tests/Laravel</directory>
         </testsuite>
     </testsuites>
 </phpunit>

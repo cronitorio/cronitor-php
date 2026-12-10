@@ -9,8 +9,28 @@ use Monolog\Logger;
 
 class Handler extends AbstractProcessingHandler
 {
+    private static $handlingDepth = 0;
+    private static $suppressDepth = 0;
+
     private $client;
     private $handling = false;
+
+    public static function isWriting()
+    {
+        return self::$handlingDepth > 0;
+    }
+
+    public static function beginSuppress()
+    {
+        self::$suppressDepth += 1;
+    }
+
+    public static function endSuppress()
+    {
+        if (self::$suppressDepth > 0) {
+            self::$suppressDepth -= 1;
+        }
+    }
 
     public function __construct(Client $client, $level = Logger::ERROR, bool $bubble = true)
     {
@@ -23,10 +43,11 @@ class Handler extends AbstractProcessingHandler
      */
     protected function write($record): void
     {
-        if ($this->handling || Capture::isCapturing()) {
+        if ($this->handling || self::$handlingDepth > 0 || self::$suppressDepth > 0 || Capture::isCapturing()) {
             return;
         }
         $this->handling = true;
+        self::$handlingDepth += 1;
         try {
             $rawLevel = isset($record['level']) ? $record['level'] : Logger::ERROR;
             $level = self::mapLevel($rawLevel);
@@ -84,6 +105,7 @@ class Handler extends AbstractProcessingHandler
             $this->client->logInternalError('Cronitor Monolog handler error: ' . $e->getMessage());
         } finally {
             $this->handling = false;
+            self::$handlingDepth -= 1;
         }
     }
 

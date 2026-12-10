@@ -21,12 +21,25 @@
   },
   "require-dev": {
     "phpunit/phpunit": "^9.6",
-    "friendsofphp/php-cs-fixer": "^2.18",
+    "friendsofphp/php-cs-fixer": "^2.18|^3.0",
     "codeception/aspect-mock": "5.0.0-dev",
-    "monolog/monolog": "^2.0|^3.0"
+    "monolog/monolog": "^2.0|^3.0",
+    "orchestra/testbench": "^8.0|^9.0|^10.0|^11.0"
+  },
+  "conflict": {
+    "cronitor/laravel": "<0.3"
   },
   "suggest": {
-    "monolog/monolog": "Required to use Cronitor\\Monolog\\Handler and Cronitor\\Monolog\\BreadcrumbHandler"
+    "monolog/monolog": "Required to use Cronitor\\Monolog\\Handler, Cronitor\\Monolog\\BreadcrumbHandler, and the Laravel cronitor log channel",
+    "illuminate/cache": "Required for Laravel cache breadcrumbs (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/console": "Required for Laravel scheduler sync, telemetry, and command breadcrumbs (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/contracts": "Required for the Laravel integration (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/database": "Required for Laravel SQL query breadcrumbs (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/events": "Required for Laravel event listeners and telemetry subscribers (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/log": "Required for the Laravel cronitor log channel and log breadcrumbs (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/queue": "Required for Laravel queue telemetry and breadcrumbs (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/routing": "Required for Laravel route context and request capture (^10.0|^11.0|^12.0|^13.0)",
+    "illuminate/support": "Required for the Laravel service provider (^10.0|^11.0|^12.0|^13.0)"
   },
   "repositories": [
     {
@@ -69,6 +82,18 @@
   "autoload-dev": {
     "psr-4": {
       "Cronitor\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Cronitor\\Laravel\\CronitorServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "audit": {
+      "block-insecure": false
     }
   },
   "scripts": {

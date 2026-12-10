@@ -66,6 +66,9 @@ class Capture
             if (!($throwable instanceof \Throwable)) {
                 return null;
             }
+            if ($client->wasCaptured($throwable)) {
+                return null;
+            }
             $credentials = self::credentials($client);
             if ($credentials === null) {
                 return null;
@@ -831,7 +834,7 @@ class Capture
         ];
 
         if ($client->captureFrameVars && $traceEntry !== null) {
-            $vars = self::extractFrameVars($traceEntry);
+            $vars = self::extractFrameVars($traceEntry, (bool) $client->sendDefaultPii);
             if (!empty($vars)) {
                 $frame['vars'] = $vars;
             }
@@ -840,9 +843,15 @@ class Capture
         return $frame;
     }
 
-    private static function extractFrameVars(array $entry)
+    private static function extractFrameVars(array $entry, $sendDefaultPii = false)
     {
         if (!isset($entry['args']) || !is_array($entry['args']) || empty($entry['args'])) {
+            return [];
+        }
+        if (self::isQueueTransportFrame($entry)) {
+            return [];
+        }
+        if (!$sendDefaultPii && self::isBusFrame($entry)) {
             return [];
         }
 
@@ -891,7 +900,7 @@ class Capture
                 break;
             }
 
-            $isSensitive = RequestData::isSensitiveKey($name);
+            $isSensitive = self::isSensitiveFrameVar($entry, $name);
             $safeName = self::truncate($name, self::MAX_VAR_KEY_LENGTH);
             $serialized = $isSensitive ? '[Filtered]' : self::serializeVar($arg, 0);
             $entryBytes = strlen($safeName) + 4 + strlen(Ingest::jsonBytes($serialized));
@@ -908,6 +917,108 @@ class Capture
         }
 
         return $vars;
+    }
+
+    /**
+     * Frames of the queue machinery are handed the job as it travels: the serialized job object, with
+     * every constructor property in it, or the raw payload. Their variables are not sent at all; the
+     * job name, queue, connection and attempt are in the event's queue context.
+     */
+    private static function isQueueTransportFrame(array $entry)
+    {
+        $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
+
+        return strpos($class, 'Illuminate\\Queue\\') === 0 || strpos($class, 'Laravel\\Horizon\\') === 0;
+    }
+
+    /**
+     * Frames of Laravel's command bus are handed the constructor arguments of a job: Job::dispatch(),
+     * dispatchSync(), dispatchIf() and the like take them as "...$arguments". Those values have no
+     * names, so the filter for sensitive names cannot act on them. Without sendDefaultPii the
+     * variables of these frames are not sent.
+     *
+     * A bus frame is a method of a class in Illuminate\Bus or Illuminate\Foundation\Bus, or a method
+     * that a class takes from a trait of these namespaces (Dispatchable, Queueable): such a frame
+     * carries the name of the job class.
+     */
+    private static function isBusFrame(array $entry)
+    {
+        $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
+        $function = isset($entry['function']) && is_string($entry['function']) ? $entry['function'] : '';
+        if ($class === '' || $function === '') {
+            return false;
+        }
+        if (self::isBusName($class)) {
+            return true;
+        }
+        try {
+            $traits = [];
+            for ($current = $class; is_string($current) && $current !== ''; $current = get_parent_class($current)) {
+                $used = class_uses($current, false);
+                if (!is_array($used)) {
+                    break;
+                }
+                $traits += $used;
+            }
+            $pending = array_values($traits);
+            while (!empty($pending) && count($traits) < 256) {
+                $used = class_uses(array_pop($pending), false);
+                foreach (is_array($used) ? $used : [] as $trait) {
+                    if (!isset($traits[$trait])) {
+                        $traits[$trait] = $trait;
+                        $pending[] = $trait;
+                    }
+                }
+            }
+            foreach ($traits as $trait) {
+                if (self::isBusName($trait) && method_exists($trait, $function)) {
+                    return true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // a class that cannot be inspected: its frame is not a bus frame
+        }
+
+        return false;
+    }
+
+    private static function isBusName($class)
+    {
+        return strpos($class, 'Illuminate\\Bus\\') === 0 || strpos($class, 'Illuminate\\Foundation\\Bus\\') === 0;
+    }
+
+    /**
+     * True for a string that holds serialized PHP data (serialize() output), also inside JSON, where
+     * the quotes are escaped. A queue payload is the usual case.
+     */
+    private static function holdsSerializedPhp($value)
+    {
+        return preg_match('/\b[OCE]:\d+:\\\\?"[A-Za-z_\\\\]|^a:\d+:\{/', $value) === 1;
+    }
+
+    private static function isSensitiveFrameVar(array $entry, $name)
+    {
+        if (RequestData::isSensitiveKey($name)) {
+            return true;
+        }
+        $lower = strtolower($name);
+        if ($lower === 'bindings' || $lower === 'binding') {
+            return true;
+        }
+        $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
+        if ($class === '') {
+            return false;
+        }
+        if ($class === 'PDO' || $class === 'PDOStatement') {
+            return in_array($lower, ['params', 'input_parameters', 'param', 'value', 'var', 'args', 'parameters'], true);
+        }
+        if (strpos($class, 'Illuminate\\Database\\') === 0 || strpos($class, 'Doctrine\\DBAL\\') === 0) {
+            return in_array($lower, ['parameters', 'params', 'args', 'values'], true);
+        }
+        if ($class === 'Illuminate\\Support\\Facades\\Facade' || $class === 'Illuminate\\Support\\Facades\\DB') {
+            return in_array($lower, ['args', 'parameters'], true);
+        }
+        return false;
     }
 
     private static function reflectParameters(array $entry)
@@ -952,12 +1063,15 @@ class Capture
             return $value;
         }
         if (is_string($value)) {
-            return self::truncate($value, self::MAX_VAR_STRING_LENGTH);
+            $value = self::truncate($value, self::MAX_VAR_STRING_LENGTH);
+            return self::holdsSerializedPhp($value) ? '[Filtered]' : $value;
         }
         if (is_array($value)) {
             if ($depth >= self::MAX_VAR_ARRAY_DEPTH) {
                 return '...';
             }
+            // The data of a queued command: "command" is the serialized (or encrypted) job object.
+            $queuedCommand = array_key_exists('commandName', $value) && array_key_exists('command', $value);
             $out = [];
             $count = 0;
             $isList = true;
@@ -974,7 +1088,8 @@ class Capture
                     $isList = false;
                 }
                 if (is_string($k)) {
-                    $isSensitive = RequestData::isSensitiveKey($k);
+                    $isSensitive = RequestData::isSensitiveKey($k) || strtolower($k) === 'bindings'
+                        || ($queuedCommand && $k === 'command');
                     $safeKey = self::truncate($k, self::MAX_VAR_KEY_LENGTH);
                     if ($isSensitive) {
                         $out[$safeKey] = '[Filtered]';
