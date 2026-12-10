@@ -215,7 +215,10 @@ class TelemetryEmitter
         }
 
         self::$loggingWarning = true;
-        $suppressMonolog = class_exists(MonologHandler::class, false);
+        // Not only when the handler class is loaded: the cronitor log channel is built for the first
+        // record it gets, so the first warning of a process would pass. Loading the class needs Monolog.
+        $suppressMonolog = class_exists(MonologHandler::class, false)
+            || class_exists(\Monolog\Handler\AbstractProcessingHandler::class);
         if ($suppressMonolog) {
             MonologHandler::beginSuppress();
         }
