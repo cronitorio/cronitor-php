@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class ErrorApps
 {
+    use HidesKeys;
+
     public $apiKey;
     public $apiVersion;
     public $timeout;

@@ -83,8 +83,8 @@ $cronitor = new Cronitor\Client(null, [
     'release' => '2.4.1',                                  // or CRONITOR_RELEASE
     // 'projectRoot' => '/var/www/app',                    // defaults to Composer project root
     // 'maxBreadcrumbs' => 100,                            // ring buffer size per scope
-    // 'sendDefaultPii' => false,                          // include cookies, body, client IPs
-    // 'captureFrameVars' => true,                         // include reflected call arguments
+    // 'sendDefaultPii' => false,                          // true: include cookies, body, client IPs, query values
+    // 'captureFrameVars' => false,                        // true: include call arguments of each frame
     // 'beforeSend' => function (array $event) { return $event; }, // return null to drop
 ]);
 ```
@@ -125,11 +125,17 @@ $monitor->captureMessage('Import finished with warnings', ['level' => 'warning']
 
 `captureException` and `captureMessage` send the event before they return. They return the event id string when Cronitor accepted the event, or `null` when it was not sent, dropped by a processor/`beforeSend`, or not accepted. Events include chained previous exceptions, non-zero/non-empty exception codes (`mechanism.data.code`), stack frames with five lines of source context, project-relative filenames (`projectRoot`), default `os` and `runtime` contexts, hostname, release, and environment.
 
-When `captureFrameVars` is enabled (the default), frames include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and still include reflected `vars` unless `captureFrameVars` is set to `false`.
+Call arguments are not sent by default. Set `captureFrameVars` to `true` to send them: frames then include reflected call arguments in `vars` with sensitive parameter names redacted to `"[Filtered]"` and per-frame count, key length, nesting depth, and byte caps applied. Arguments whose parameter names cannot be resolved (such as closures) are omitted. Only the name of a parameter is checked: a value such as an e-mail address or a customer record in an argument called `$customer` is sent as it is, so turn the option on only when that is acceptable for your application. For exceptions, PHP only records call arguments when `zend.exception_ignore_args=Off` (production `php.ini` sets it to `On`); warning events captured by the error handler use `debug_backtrace()` and include reflected `vars` whenever `captureFrameVars` is `true`.
 
-Values are cut to fit the server's 1 MB event limit: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event that is still over 900 KB trims frame `vars`, `breadcrumbs`, source context, `extra`, `request`, `contexts`, `user`, `tags`, `message`, and then all but the last 20 frames of each exception. If the event still exceeds 900 KB after trimming, it is dropped locally and logged once.
+Closures and anonymous classes are named the same way on every PHP version: a closure frame is sent as `{closure}` (PHP 8.4 names it `{closure:/path/to/file.php:12}`, older versions `App\{closure}`) and an anonymous class as `class@anonymous` or `Parent@anonymous`, without the path and line PHP appends. Cronitor groups errors by the file and function of the application frames, so the group survives a PHP upgrade, a deploy to another directory and an unrelated edit above the closure. The file and line are still in the frame.
+
+Source context is read only from files of your project: a regular file inside `projectRoot` (links are followed first), with content and not larger than 2 MB. `projectRoot` defaults to the directory that holds `vendor/`, so files of your application and of your dependencies have source context, and a frame that names another file (`/etc/...`, `/proc/...`, a `phar://` or other stream wrapper path) is sent without source lines. If the SDK cannot find a project root, the rule about the directory does not apply; set `projectRoot` then.
+
+Values are cut to fit the server's limits: messages 4,000 characters, 50 tags (key 64, value 400 characters), `fingerprint` 32 parts of 1,024 characters, `release` and `environment` 255 characters. An event is sent as at most 200 KB of JSON: the server stores at most 256 KiB per event and silently strips breadcrumbs, contexts and frame variables from anything larger, so the SDK trims first and says so in the event. An event over 200 KB loses, in this order and only until it fits, frame `vars`, `breadcrumbs`, source context, `extra`, `request`, `contexts`, `user`, `tags`, the excess of `message`, and then all but the last 20 frames of each exception; `extra._trimmed` lists what was removed. If the event still exceeds 200 KB after trimming, it is dropped locally and logged once.
 
 Each capture is one HTTP request that waits up to `ingestTimeout` (5 seconds by default). Redirects are not followed. After a failed send (connection error, timeout, redirect or HTTP 5xx) captures are skipped for 30 seconds: they return `null` without a network call, so an outage costs one timeout per 30 seconds at most. After HTTP 429 captures are skipped for the time the server asks for, up to 60 seconds. The first failed send is logged with `error_log`; later failures are silent until a send succeeds. A rejected ingest key (HTTP 401 or 403) is reported once. Nothing is queued, so there is nothing to flush at the end of a worker iteration or a request; `$cronitor->flush()` does nothing and returns `true`.
+
+A PHP deprecation notice raised inside one of the SDK's own HTTP requests (events, pings and API calls) is not passed to your error handler, so a handler that turns PHP errors into exceptions cannot make a capture or a ping fail or be sent twice. The first such notice is logged with `error_log`.
 
 ### Scope, Breadcrumbs, and Event Processors
 
@@ -189,6 +195,16 @@ Under web SAPIs (anything other than `cli`/`phpdbg`), events automatically attac
 
 Header names are normalized to lowercase with underscores converted to dashes before filtering. By default (`sendDefaultPii => false`), cookies, request bodies, `REMOTE_ADDR`, and client-IP headers (`x-forwarded-for`, `x-real-ip`, `forwarded`, `forwarded-for`, `cf-connecting-ip`, `true-client-ip`, `x-client-ip`, `client-ip`, `x-cluster-client-ip`, `fastly-client-ip`, `x-original-forwarded-for`, `x-forwarded`, `x-envoy-external-address`, `via`, and similar) are omitted. `authorization`, `proxy-authorization`, `cookie`, `cookie2`, `set-cookie`, `set-cookie2`, `x-jwt`, and `PHP_AUTH_*` headers are always dropped, and sensitive keys across frame `vars`, query parameters, cookies, request bodies, headers, and `extra` are replaced with `"[Filtered]"`. Enabling `sendDefaultPii => true` includes filtered cookies, `env.REMOTE_ADDR`, structured JSON or form-encoded request bodies with sensitive keys filtered (unparseable or truncated raw bodies are replaced with `"[Filtered: unparseable body]"`), IP headers, and `user.ip_address` when unset under a web SAPI.
 
+Sensitive keys are matched at every depth of `extra` and of breadcrumb `data`, also inside objects: an object is read the way `json_encode()` encodes it (its public properties, or the result of `jsonSerialize()`), so `['user' => $userModel]` does not send `$userModel->password`. `contexts` are filtered the same way, and a tag whose name is sensitive (`api_key`, `auth_token`, ...) is sent with the value `"[Filtered]"`. A request header that holds a URL is filtered by its value, whatever its name: a value with `://` in it, a path with a query (`x-original-url`, `x-rewrite-url`, `x-forwarded-uri`) and the `referer`, `origin` and `location` headers. The user and password of the URL are removed, the query string is filtered like the query string of the request itself, and the fragment is not sent.
+
+Without `sendDefaultPii`, the value of every query parameter is replaced with `"[Filtered]"` and the name is kept (`?email=[Filtered]&page=[Filtered]&flag`), in the query string of the request and in every header that holds a URL. With `sendDefaultPii => true` the query values are sent, except those of sensitive names.
+
+Free text is scrubbed with both settings of `sendDefaultPii`. In the message of an exception (and of each previous exception), the text of a PHP error, the text of `captureMessage` and the message of every breadcrumb (a log line recorded by `Cronitor\Monolog\BreadcrumbHandler`, or a breadcrumb that your code adds), these are replaced with `"[Filtered]"`: the user and password of a URL (`postgres://user:pass@host`), a `Bearer` or `Basic` value, the value after a name such as `password=`, `api_key:` or `?token=` (also in JSON and in `print_r` output), and card numbers. The exception object in your application is not changed.
+
+Text from your log output loses more. Without `sendDefaultPii`, e-mail addresses and IPv4 and IPv6 addresses are replaced with `"[Filtered]"` in the message of a log breadcrumb, in the string values of its context (`data`; a value longer than 16 KB is cut there) and in the message of an event that `Cronitor\Monolog\Handler` makes from a log record. A time (`12:34:56`), a class name (`Foo::Bar`) and a version (`1.2.3`) are kept; a four-part number such as `120.0.0.0` is replaced. With `sendDefaultPii => true` these addresses are sent.
+
+This does not apply to text that your code hands to the SDK: the message of an exception, the text of `captureMessage`, a breadcrumb that your code adds, `tags`, `extra` (also the `monolog.context` of an event made from a log record) and `user`. An e-mail address, an IP address, a name or other personal data there is sent as it is: do not put it in exception messages, or remove it in `beforeSend`.
+
 ### Monolog Integration
 
 If `monolog/monolog` (`^2.0|^3.0`) is installed, use `Cronitor\Monolog\Handler` to send log records and exceptions to Cronitor and `Cronitor\Monolog\BreadcrumbHandler` to record log entries as scope breadcrumbs:
@@ -205,7 +221,11 @@ $logger->pushHandler(new Handler($cronitor, Logger::ERROR));
 
 ### Exceptions inside `$cronitor->job`
 
-When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time.
+When a callback passed to `$cronitor->job` throws any `\Throwable`, a `fail` ping is sent first (best effort), an unhandled exception event is captured when ingestKey is configured, and the original throwable is rethrown. A throwable that was already captured, by your own `captureException` call or by a nested `$cronitor->job`, is not sent a second time. A capture only counts once Cronitor accepted the event: one that `beforeSend` or an event processor dropped, or whose send failed, does not.
+
+The `fail` ping carries the last 1600 bytes of the message of the throwable, in its URL. Secrets are replaced with `"[Filtered]"` there first, as in the text of an event: the user and password of a URL, a `Bearer` or `Basic` value, the value after a name such as `password=`, and card numbers. E-mail and IP addresses stay. A `message` that your code passes to `$monitor->ping()` itself is sent as it is.
+
+The callback runs in a copy of the scope. A user, tag, context, extra value or breadcrumb that the callback sets is in the events of that job, and is gone when the job ends: the next job of the same process does not send it. What the code around the job set before stays visible inside the job.
 
 Auto-capture defaults to `true`. Disable it globally or per job:
 
@@ -403,6 +423,8 @@ $cronitor = new Cronitor\Client('apiKey123', [
     'captureExceptions' => true,
 ]);
 ```
+
+`print_r()` and `var_dump()` of the client, a monitor, an error app or an error group show `[Filtered]` in place of the API key and the ingest key. The public properties (`$cronitor->apiKey`, `$cronitor->ingestKey`) still hold the keys, and `var_export()`, `serialize()` and `json_encode()` still write them: do not log those.
 
 ## Upgrading
 

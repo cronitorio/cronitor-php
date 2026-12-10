@@ -6,6 +6,8 @@ use Throwable;
 
 class Client
 {
+    use HidesKeys;
+
     const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';
@@ -24,7 +26,7 @@ class Client
     public $maxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
     public $beforeSend;
     public $sendDefaultPii = false;
-    public $captureFrameVars = true;
+    public $captureFrameVars = false;
     public $projectRoot;
     public $errorApps;
     public $errorGroups;
@@ -49,7 +51,7 @@ class Client
         $optMaxBreadcrumbs = Scope::DEFAULT_MAX_BREADCRUMBS;
         $optBeforeSend = null;
         $optSendDefaultPii = false;
-        $optCaptureFrameVars = true;
+        $optCaptureFrameVars = false;
         $optProjectRoot = null;
         $hasProjectRootOption = false;
 
@@ -420,6 +422,31 @@ class Client
     /**
      * @throws Throwable
      */
+    const MAX_PING_MESSAGE_BYTES = 1600;
+
+    /**
+     * The text of an exception for a fail ping: its last 1600 bytes, without secrets (see
+     * TextScrubber::secrets). The scrubber reads some bytes before the cut, so it also removes a
+     * secret that the cut goes through.
+     */
+    private static function pingMessage($message)
+    {
+        try {
+            $message = Capture::safeStr($message);
+            $window = self::MAX_PING_MESSAGE_BYTES + Capture::SCRUB_MARGIN_BYTES;
+            if (strlen($message) > $window) {
+                $message = substr($message, -$window);
+            }
+            $message = (string) TextScrubber::secrets($message);
+
+            return strlen($message) > self::MAX_PING_MESSAGE_BYTES
+                ? substr($message, -self::MAX_PING_MESSAGE_BYTES)
+                : $message;
+        } catch (Throwable $e) {
+            return '[Filtered]';
+        }
+    }
+
     public function job($key, $callback, $options = [])
     {
         $monitor = $this->monitor($key);
@@ -432,14 +459,21 @@ class Client
             'env' => $this->environment,
         ];
 
+        // The job runs in a copy of the scope. What it writes (user, tags, breadcrumbs) is in the
+        // events of this job and is gone when the job ends, so the next job does not send it.
+        $scopeDepth = count($this->scopeStack);
+        try {
+            $this->scopeStack[] = clone $this->getScope();
+        } catch (Throwable $e) {
+            $this->logInternalError('Cronitor job scope error: ' . $e->getMessage());
+        }
+
         try {
             $callbackValue = $callback();
         } catch (Throwable $e) {
-            $message = $e->getMessage();
-            $truncatedMessage = substr($message, abs(min(0, 1600 - strlen($message))));
             $this->safePing($monitor, [
                 'state' => 'fail',
-                'message' => $truncatedMessage,
+                'message' => self::pingMessage($e->getMessage()),
                 'series' => $series,
             ]);
 
@@ -460,6 +494,9 @@ class Client
             throw $e;
         } finally {
             array_pop($this->jobStack);
+            if ($scopeDepth > 0 && count($this->scopeStack) > $scopeDepth) {
+                array_splice($this->scopeStack, $scopeDepth);
+            }
         }
 
         $this->safePing($monitor, ['state' => 'complete', 'series' => $series]);
