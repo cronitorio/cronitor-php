@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class Monitor
 {
+    use HidesKeys;
+
     const BASE_MONITOR_API_URL = 'https://cronitor.io/api/monitors';
     const BASE_PING_API_URL = "https://cronitor.link/p";
     const BASE_FALLBACK_PING_API_URL = "https://cronitor.io/p";

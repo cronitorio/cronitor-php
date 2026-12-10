@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class ErrorGroup
 {
+    use HidesKeys;
+
     const BASE_ERRORS_API_URL = 'https://cronitor.io/api/errors';
 
     // The API returns at most this many rows per page, whatever page size is asked for.

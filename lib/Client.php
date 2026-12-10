@@ -6,6 +6,8 @@ use Throwable;
 
 class Client
 {
+    use HidesKeys;
+
     const MONITOR_TYPES = ['job', 'heartbeat', 'check', 'error'];
     const BASE_CONFIG_KEYS = ['apiKey', 'apiVersion', 'environment'];
     const DEFAULT_CONFIG_PATH = './cronitor.yaml';

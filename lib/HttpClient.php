@@ -4,6 +4,8 @@ namespace Cronitor;
 
 class HttpClient
 {
+    use HidesKeys;
+
     public $baseUrl;
     public $apiVersion;
     public $apiKey;

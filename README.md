@@ -416,6 +416,8 @@ $cronitor = new Cronitor\Client('apiKey123', [
 ]);
 ```
 
+`print_r()` and `var_dump()` of the client, a monitor, an error app or an error group show `[Filtered]` in place of the API key and the ingest key. The public properties (`$cronitor->apiKey`, `$cronitor->ingestKey`) still hold the keys, and `var_export()`, `serialize()` and `json_encode()` still write them: do not log those.
+
 ## Upgrading
 
 ### 1.5.0
