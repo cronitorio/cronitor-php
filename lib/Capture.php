@@ -24,6 +24,7 @@ class Capture
     const CONTEXT_LINES = 5;
     const MAX_CACHED_SOURCE_FILES = 8;
     const MAX_SOURCE_FILE_BYTES = 2097152;
+    const MAX_LOG_VALUE_SCAN_BYTES = 16384;
     const MAX_VAR_STRING_LENGTH = 200;
     const MAX_VAR_KEY_LENGTH = 100;
     const MAX_VAR_ARRAY_DEPTH = 2;
@@ -341,6 +342,38 @@ class Capture
             $text = substr($text, 0, $length + self::SCRUB_MARGIN_BYTES);
         }
         return self::truncate(TextScrubber::secrets($text), $length);
+    }
+
+    /**
+     * Text from the log output of the application: like scrubbedText(), and without e-mail and IP
+     * addresses unless the application set sendDefaultPii.
+     */
+    public static function scrubbedLogText($value, $length, $sendDefaultPii)
+    {
+        $text = self::safeStr($value);
+        if (strlen($text) > $length + self::SCRUB_MARGIN_BYTES) {
+            $text = substr($text, 0, $length + self::SCRUB_MARGIN_BYTES);
+        }
+        return self::truncate(TextScrubber::logText($text, $sendDefaultPii), $length);
+    }
+
+    /**
+     * The fields of a log record for breadcrumb data: sensitive keys filtered, and the string values
+     * without e-mail and IP addresses unless the application set sendDefaultPii.
+     */
+    public static function logData(array $data, $sendDefaultPii)
+    {
+        $data = RequestData::scrubExtra($data);
+        if (!$sendDefaultPii) {
+            array_walk_recursive($data, function (&$value) {
+                if (is_string($value)) {
+                    $value = strlen($value) > self::MAX_LOG_VALUE_SCAN_BYTES
+                        ? TextScrubber::addresses(substr($value, 0, self::MAX_LOG_VALUE_SCAN_BYTES)) . '...'
+                        : TextScrubber::addresses($value);
+                }
+            });
+        }
+        return $data;
     }
 
     public static function safeStr($value)

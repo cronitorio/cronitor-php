@@ -4,6 +4,7 @@ namespace Cronitor\Monolog;
 
 use Cronitor\Capture;
 use Cronitor\Client;
+use Cronitor\Scope;
 use Monolog\Handler\AbstractProcessingHandler;
 use Monolog\Logger;
 
@@ -38,12 +39,14 @@ class BreadcrumbHandler extends AbstractProcessingHandler
                 $data['exception'] = Capture::typeName($data['exception']);
             }
 
+            // Log text: no secrets, and no e-mail or IP addresses unless the application set sendDefaultPii.
+            $pii = (bool) $this->client->sendDefaultPii;
             $crumb = [
                 'category' => $channel,
-                'message' => $message,
+                'message' => Capture::scrubbedLogText($message, Scope::MAX_BREADCRUMB_MESSAGE_BYTES, $pii),
                 'level' => Handler::mapLevel($numericLevel),
                 'type' => $numericLevel >= Logger::ERROR ? 'error' : 'default',
-                'data' => $data,
+                'data' => Capture::logData($data, $pii),
             ];
 
             if (isset($record['datetime']) && $record['datetime'] instanceof \DateTimeInterface) {
