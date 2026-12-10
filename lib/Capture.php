@@ -780,7 +780,7 @@ class Capture
         ];
 
         if ($client->captureFrameVars && $traceEntry !== null) {
-            $vars = self::extractFrameVars($traceEntry);
+            $vars = self::extractFrameVars($traceEntry, (bool) $client->sendDefaultPii);
             if (!empty($vars)) {
                 $frame['vars'] = $vars;
             }
@@ -789,12 +789,15 @@ class Capture
         return $frame;
     }
 
-    private static function extractFrameVars(array $entry)
+    private static function extractFrameVars(array $entry, $sendDefaultPii = false)
     {
         if (!isset($entry['args']) || !is_array($entry['args']) || empty($entry['args'])) {
             return [];
         }
         if (self::isQueueTransportFrame($entry)) {
+            return [];
+        }
+        if (!$sendDefaultPii && self::isBusFrame($entry)) {
             return [];
         }
 
@@ -872,6 +875,62 @@ class Capture
         $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
 
         return strpos($class, 'Illuminate\\Queue\\') === 0 || strpos($class, 'Laravel\\Horizon\\') === 0;
+    }
+
+    /**
+     * Frames of Laravel's command bus are handed the constructor arguments of a job: Job::dispatch(),
+     * dispatchSync(), dispatchIf() and the like take them as "...$arguments". Those values have no
+     * names, so the filter for sensitive names cannot act on them. Without sendDefaultPii the
+     * variables of these frames are not sent.
+     *
+     * A bus frame is a method of a class in Illuminate\Bus or Illuminate\Foundation\Bus, or a method
+     * that a class takes from a trait of these namespaces (Dispatchable, Queueable): such a frame
+     * carries the name of the job class.
+     */
+    private static function isBusFrame(array $entry)
+    {
+        $class = isset($entry['class']) && is_string($entry['class']) ? $entry['class'] : '';
+        $function = isset($entry['function']) && is_string($entry['function']) ? $entry['function'] : '';
+        if ($class === '' || $function === '') {
+            return false;
+        }
+        if (self::isBusName($class)) {
+            return true;
+        }
+        try {
+            $traits = [];
+            for ($current = $class; is_string($current) && $current !== ''; $current = get_parent_class($current)) {
+                $used = class_uses($current, false);
+                if (!is_array($used)) {
+                    break;
+                }
+                $traits += $used;
+            }
+            $pending = array_values($traits);
+            while (!empty($pending) && count($traits) < 256) {
+                $used = class_uses(array_pop($pending), false);
+                foreach (is_array($used) ? $used : [] as $trait) {
+                    if (!isset($traits[$trait])) {
+                        $traits[$trait] = $trait;
+                        $pending[] = $trait;
+                    }
+                }
+            }
+            foreach ($traits as $trait) {
+                if (self::isBusName($trait) && method_exists($trait, $function)) {
+                    return true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // a class that cannot be inspected: its frame is not a bus frame
+        }
+
+        return false;
+    }
+
+    private static function isBusName($class)
+    {
+        return strpos($class, 'Illuminate\\Bus\\') === 0 || strpos($class, 'Illuminate\\Foundation\\Bus\\') === 0;
     }
 
     /**
