@@ -5,7 +5,7 @@ namespace Cronitor;
 class Ingest
 {
     const SDK_NAME = 'cronitor-php';
-    const SDK_VERSION = '1.5.0';
+    const SDK_VERSION = '1.6.0';
 
     const DEFAULT_INGEST_URL = 'https://cronitor.link';
     const FAILURE_PAUSE = 30.0;
