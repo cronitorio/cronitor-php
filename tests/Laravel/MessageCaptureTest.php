@@ -4,13 +4,16 @@ namespace Cronitor\Tests\Laravel;
 
 use Cronitor\Client;
 use Cronitor\Transport;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Route;
 use RuntimeException;
 
 /**
  * Messages that application code captures itself (Client::captureMessage), inside the real framework.
- * They must carry the same data and scope as an error event of the same request.
+ * They must carry the same data and scope as an error event of the same request or job.
  */
 class MessageCaptureTest extends TestCase
 {
@@ -24,6 +27,7 @@ class MessageCaptureTest extends TestCase
     {
         parent::defineEnvironment($app);
 
+        $app['config']->set('queue.default', 'sync');
         $app['config']->set('cronitor.api_key', null);
         $app['config']->set('cronitor.ingest_key', str_repeat('0', 32));
         $app['config']->set('cronitor.capture_exceptions', true);
@@ -141,5 +145,108 @@ class MessageCaptureTest extends TestCase
         $this->assertSame($error['transaction'], $message['transaction']);
         $this->assertSame($error['contexts']['route'], $message['contexts']['route']);
         $this->assertSame($error['tags']['route'], $message['tags']['route']);
+    }
+
+    public function testAMessageCapturedInAQueuedJobCarriesTheJobAndItsScope(): void
+    {
+        $client = $this->app->make(Client::class);
+
+        dispatch(new ReviewOrderJob('JOB-ARGUMENT-VALUE'));
+
+        $this->assertCount(1, $this->events);
+        $message = $this->events[0];
+
+        // A message event: no exception, no mechanism, no stack trace.
+        $this->assertSame('order review is overdue', $message['message']['formatted']);
+        $this->assertSame('warning', $message['level']);
+        $this->assertArrayNotHasKey('exception', $message);
+        $this->assertStringNotContainsString('"mechanism"', $this->envelopes[0]);
+        $this->assertStringNotContainsString('"stacktrace"', $this->envelopes[0]);
+
+        // The job.
+        $queue = $message['contexts']['queue'];
+        $this->assertSame(ReviewOrderJob::class, $queue['job']);
+        $this->assertSame('sync', $queue['connection']);
+        $this->assertSame(1, $queue['attempt']);
+        $this->assertNotEmpty($queue['job_id']);
+        $this->assertSame('cronitor-tests-laravel-review-order-job', $message['tags']['cronitor.monitor']);
+        $this->assertNotEmpty($message['tags']['cronitor.series']);
+
+        // The scope of this job.
+        $this->assertSame('tenant-A', $message['tags']['tenant']);
+        $this->assertSame(
+            ['Processing ' . ReviewOrderJob::class, 'loaded order 42'],
+            array_column($message['breadcrumbs']['values'], 'message')
+        );
+
+        // Without send_default_pii: no job arguments. A job has no request either.
+        $this->assertStringNotContainsString('JOB-ARGUMENT-VALUE', $this->envelopes[0]);
+        $this->assertArrayNotHasKey('request', $message);
+        $this->assertArrayNotHasKey('user', $message);
+
+        // The job's scope ended with the job, and the next job starts clean.
+        $this->assertSame([], $client->getScope()->getTags());
+        $this->assertSame([], $client->getScope()->getBreadcrumbs());
+
+        dispatch(new ReadOrderStatusJob());
+
+        $this->assertCount(2, $this->events);
+        $next = $this->events[1];
+        $this->assertSame('order status was read', $next['message']['formatted']);
+        $this->assertSame('info', $next['level']);
+        $this->assertSame(ReadOrderStatusJob::class, $next['contexts']['queue']['job']);
+        $this->assertSame('cronitor-tests-laravel-read-order-status-job', $next['tags']['cronitor.monitor']);
+        $this->assertArrayNotHasKey('tenant', $next['tags']);
+        $this->assertSame(
+            ['Processing ' . ReadOrderStatusJob::class],
+            array_column($next['breadcrumbs']['values'], 'message')
+        );
+
+        // An error event of the same job has the job data the message had.
+        try {
+            dispatch(new ReviewOrderJob('JOB-ARGUMENT-VALUE', true));
+            $this->fail('The job should have thrown.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('review failed', $e->getMessage());
+        }
+
+        $this->assertCount(3, $this->events);
+        $error = $this->events[2];
+        $this->assertSame('review failed', $error['exception']['values'][0]['value']);
+        unset($queue['job_id'], $error['contexts']['queue']['job_id']);
+        $this->assertSame($error['contexts']['queue'], $queue);
+        $this->assertSame($error['tags']['cronitor.monitor'], $message['tags']['cronitor.monitor']);
+    }
+}
+
+class ReviewOrderJob implements ShouldQueue
+{
+    use Dispatchable;
+    use Queueable;
+
+    public function __construct(public string $apiToken, public bool $fail = false)
+    {
+    }
+
+    public function handle(Client $client): void
+    {
+        if ($this->fail) {
+            throw new RuntimeException('review failed');
+        }
+
+        $client->setTag('tenant', 'tenant-A');
+        $client->addBreadcrumb(['category' => 'orders', 'message' => 'loaded order 42']);
+        $client->captureMessage('order review is overdue', ['level' => 'warning']);
+    }
+}
+
+class ReadOrderStatusJob implements ShouldQueue
+{
+    use Dispatchable;
+    use Queueable;
+
+    public function handle(Client $client): void
+    {
+        $client->captureMessage('order status was read');
     }
 }
