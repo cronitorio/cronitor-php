@@ -115,7 +115,13 @@ foreach ($expected as $scenario => $want) {
         null,
         $env
     );
+    // proc_close() hides a signal behind -1, so the status is read first.
+    do {
+        usleep(5000);
+        $status = proc_get_status($child);
+    } while ($status['running']);
     proc_close($child);
+    $exit = $status['signaled'] ? 'killed by signal ' . $status['termsig'] : 'exit code ' . $status['exitcode'];
     $stderr = trim((string) file_get_contents($stderrFile));
     unlink($stderrFile);
     $requests = array_values(array_filter(array_map(function ($line) {
@@ -154,6 +160,7 @@ foreach ($expected as $scenario => $want) {
     echo str_pad($scenario, 10), $problems ? 'FAIL: ' . implode('; ', $problems) : 'ok', "\n";
     if ($problems) {
         $failures[] = $scenario;
+        echo "  child: $exit\n";
         echo "  child stderr:\n", $stderr === '' ? '    (empty)' : preg_replace('/^/m', '    ', $stderr), "\n";
         echo '  extensions: ', implode(' ', get_loaded_extensions()), "\n";
         foreach (['display_errors', 'log_errors', 'error_log', 'opcache.enable_cli', 'opcache.jit', 'disable_functions', 'auto_prepend_file'] as $ini) {
