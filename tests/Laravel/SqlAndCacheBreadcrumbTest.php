@@ -52,15 +52,17 @@ class SqlAndCacheBreadcrumbTest extends TestCase
         ));
     }
 
-    public function sendDefaultPii(): array
+    public function testTheSqlTextHasNoLiteralValues(): void
     {
-        return ['off' => [false], 'on' => [true]];
+        $this->assertTheSqlTextHasNoLiteralValues(false);
     }
 
-    /**
-     * @dataProvider sendDefaultPii
-     */
-    public function testTheSqlTextHasNoLiteralValues(bool $pii): void
+    public function testTheSqlTextHasNoLiteralValuesWithSendDefaultPii(): void
+    {
+        $this->assertTheSqlTextHasNoLiteralValues(true);
+    }
+
+    private function assertTheSqlTextHasNoLiteralValues(bool $pii): void
     {
         $this->app->make(Client::class)->sendDefaultPii = $pii;
 
