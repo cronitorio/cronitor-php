@@ -557,7 +557,7 @@ $cronitor = new Cronitor\Client('apiKey123', [
 
 ## Upgrading
 
-### Unreleased
+### 1.7.0
 
 Nothing has to change in code written for 1.6. These are the differences you may notice:
 

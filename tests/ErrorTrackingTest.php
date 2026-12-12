@@ -115,7 +115,7 @@ final class ErrorTrackingTest extends TestBase
         $this->assertSame('gzip', $req['headers']['Content-Encoding']);
         $this->assertSame('cronitor-php', $req['headers']['User-Agent']);
         $this->assertSame(
-            'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=cronitor-php/1.6.0',
+            'Sentry sentry_key=ing_abc123, sentry_version=7, sentry_client=cronitor-php/1.7.0',
             $req['headers']['X-Sentry-Auth']
         );
         $this->assertArrayNotHasKey('Authorization', $req['headers']);
@@ -123,7 +123,7 @@ final class ErrorTrackingTest extends TestBase
         $decoded = $this->decodeEnvelope($req['body']);
         $this->assertSame($eventId, $decoded['envelopeHeader']['event_id']);
         $this->assertSame('https://ing_abc123@ingest.monitor.io/1', $decoded['envelopeHeader']['dsn']);
-        $this->assertSame(['name' => 'cronitor-php', 'version' => '1.6.0'], $decoded['envelopeHeader']['sdk']);
+        $this->assertSame(['name' => 'cronitor-php', 'version' => '1.7.0'], $decoded['envelopeHeader']['sdk']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/', $decoded['envelopeHeader']['sent_at']);
         $this->assertSame('event', $decoded['itemHeader']['type']);
         $this->assertSame('application/json', $decoded['itemHeader']['content_type']);
