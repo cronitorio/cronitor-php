@@ -66,17 +66,17 @@ final class ErrorTrackingTest extends TestBase
     {
         $this->assertSame([
             'ingestKey' => 'ing_abc123',
-            'url' => 'https://cronitor.link/e',
-            'publicDsn' => 'https://ing_abc123@cronitor.link/1',
+            'url' => 'https://ingest.monitor.io/e',
+            'hosts' => ['https://ingest.monitor.io', 'https://cronitor.link', 'https://monitor.io'],
+            'publicDsn' => 'https://ing_abc123@ingest.monitor.io/1',
         ], Ingest::credentialsFromKey(" ing_abc123\n"));
 
         $this->assertSame([
             'ingestKey' => 'dev_key',
             'url' => 'http://localhost:9100/prefix/e',
+            'hosts' => ['http://localhost:9100/prefix'],
             'publicDsn' => 'http://dev_key@localhost:9100/prefix/1',
         ], Ingest::credentialsFromKey('dev_key', 'http://localhost:9100/prefix/'));
-
-        $this->assertSame('https://eu.cronitor.link/e', Ingest::credentialsFromKey('k', 'eu.cronitor.link')['url']);
 
         $this->assertNull(Ingest::credentialsFromKey(null));
         $this->assertNull(Ingest::credentialsFromKey('   '));
@@ -110,7 +110,7 @@ final class ErrorTrackingTest extends TestBase
         $this->assertCount(1, $recorded);
 
         $req = $recorded[0];
-        $this->assertSame('https://cronitor.link/e', $req['url']);
+        $this->assertSame('https://ingest.monitor.io/e', $req['url']);
         $this->assertSame('application/x-sentry-envelope', $req['headers']['Content-Type']);
         $this->assertSame('gzip', $req['headers']['Content-Encoding']);
         $this->assertSame('cronitor-php', $req['headers']['User-Agent']);
@@ -122,7 +122,7 @@ final class ErrorTrackingTest extends TestBase
 
         $decoded = $this->decodeEnvelope($req['body']);
         $this->assertSame($eventId, $decoded['envelopeHeader']['event_id']);
-        $this->assertSame('https://ing_abc123@cronitor.link/1', $decoded['envelopeHeader']['dsn']);
+        $this->assertSame('https://ing_abc123@ingest.monitor.io/1', $decoded['envelopeHeader']['dsn']);
         $this->assertSame(['name' => 'cronitor-php', 'version' => '1.6.0'], $decoded['envelopeHeader']['sdk']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/', $decoded['envelopeHeader']['sent_at']);
         $this->assertSame('event', $decoded['itemHeader']['type']);
@@ -445,19 +445,19 @@ final class ErrorTrackingTest extends TestBase
         $client->setTransport($transport);
 
         $this->assertNull($client->captureMessage('fails'));
-        $this->assertSame(1, $attempts);
+        $this->assertSame(3, $attempts);
 
         $fail = false;
         $this->assertNull($client->captureMessage('skipped while paused'));
         $this->assertNull($client->captureException(new \RuntimeException('skipped while paused')));
-        $this->assertSame(1, $attempts);
+        $this->assertSame(3, $attempts);
 
         $pausedUntil = new \ReflectionProperty(Transport::class, 'pausedUntil');
         $this->assertEqualsWithDelta(microtime(true) + 30.0, $pausedUntil->getValue($transport), 1.0);
 
         $pausedUntil->setValue($transport, microtime(true) - 1.0);
         $this->assertIsString($client->captureMessage('sent after the pause'));
-        $this->assertSame(2, $attempts);
+        $this->assertSame(4, $attempts);
     }
 
     private function logged(callable $fn)
@@ -1078,10 +1078,10 @@ PHP;
         });
 
         $this->assertCount(4, $urls);
-        $this->assertStringStartsWith('https://cronitor.link/p/api_key/nightly?state=run', $urls[0]);
+        $this->assertStringStartsWith('https://ingest.monitor.io/p/api_key/nightly?state=run', $urls[0]);
         $this->assertStringStartsWith('https://eu.cronitor.link/prefix/p/api_key/nightly?', $urls[1]);
-        $this->assertStringStartsWith('https://eu.cronitor.link/p/api_key/nightly?', $urls[2]);
-        $this->assertStringStartsWith('https://eu.cronitor.link/p/api_key/nightly?', $urls[3]);
+        $this->assertStringStartsWith('https://eu.ingest.monitor.io/p/api_key/nightly?', $urls[2]);
+        $this->assertStringStartsWith('https://eu.ingest.monitor.io/p/api_key/nightly?', $urls[3]);
     }
 
     public function testTimeoutIsForTheRestApiAndIngestTimeoutForPingsAndEvents()
@@ -1149,17 +1149,30 @@ PHP;
         }
     }
 
-    public function testCaptureWithoutApiKey()
+    public function testAnIngestKeyAloneSendsEventsAndPings()
     {
-        $this->withEnv(['CRONITOR_API_KEY' => null], function () {
+        $pings = new \ArrayObject();
+        test::double('Cronitor\HttpClient', [
+            'get' => function ($path) use ($pings) {
+                $pings->append($this->baseUrl . $path);
+                return ['code' => 200, 'content' => ''];
+            },
+        ]);
+
+        $this->withEnv(['CRONITOR_API_KEY' => null], function () use ($pings) {
             $recorded = new \ArrayObject();
-            $client = new Client(null, ['ingestKey' => 'ing_abc123']);
+            $client = new Client(null, ['ingestKey' => " Ing_AbC123\n"]);
             $client->setTransport($this->recorderTransport($recorded));
 
             $this->assertIsString($client->captureMessage('ingest key only'));
-            $this->assertSame('https://cronitor.link/e', $recorded[0]['url']);
+            $this->assertSame('https://ingest.monitor.io/e', $recorded[0]['url']);
             $this->assertEmpty($client->apiKey);
-            $this->assertFalse($client->monitor('import-orders')->ping(['state' => 'run']));
+            $this->assertTrue($client->monitor('import-orders')->ping(['state' => 'run']));
+            $this->assertStringStartsWith('https://ingest.monitor.io/p/Ing_AbC123/import-orders?state=run', $pings[0]);
+
+            $withBoth = new Client('api_key', ['ingestKey' => 'Ing_AbC123']);
+            $this->assertTrue($withBoth->monitor('import-orders')->ping());
+            $this->assertStringStartsWith('https://ingest.monitor.io/p/api_key/import-orders?', $pings[1]);
         });
     }
 }

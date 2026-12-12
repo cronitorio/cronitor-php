@@ -4,7 +4,9 @@ namespace Cronitor\Tests\Laravel;
 
 use Cronitor\Client;
 use Cronitor\Laravel\Telemetry\TelemetryEmitter;
+use Cronitor\Monitor;
 use Cronitor\Transport;
+use Illuminate\Config\Repository;
 use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Console\Scheduling\CallbackEvent;
 use Illuminate\Console\Scheduling\EventMutex;
@@ -71,5 +73,28 @@ class MonitoringOptInTest extends TestCase
             @unlink($router);
             @unlink($hits);
         }
+    }
+
+    public function testAnIngestKeyAloneSendsPings(): void
+    {
+        $client = new class (null, ['ingestKey' => 'ing_only']) extends Client {
+            public array $pinged = [];
+
+            public function monitor($key)
+            {
+                $this->pinged[] = $key;
+
+                return new class ($key) extends Monitor {
+                    public function ping($params = [])
+                    {
+                        return true;
+                    }
+                };
+            }
+        };
+        $config = new Repository(['cronitor' => ['enabled' => true, 'api_key' => null, 'monitoring' => true]]);
+
+        $this->assertTrue((new TelemetryEmitter($config, null, $client))->ping('nightly-export', 'run', 'series-1'));
+        $this->assertSame(['nightly-export'], $client->pinged);
     }
 }

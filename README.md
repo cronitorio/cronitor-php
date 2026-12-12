@@ -74,13 +74,15 @@ $monitor->ping(['state' => 'complete', 'metrics' => [
 
 Cronitor captures exceptions and messages natively using your Error App ingest key and sends them as gzipped envelopes to `/e`. Failures are logged and never thrown into application code.
 
-Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. `ingestUrl` is optional and defaults to `https://cronitor.link`; it is the host for both error events (posted to `/e`) and telemetry pings. An API key is not required for capture.
+Configure `ingestKey` using the ingest key from an Error App created in the Cronitor dashboard or via `$cronitor->errorApps->create(...)`. `ingestUrl` is optional and defaults to `https://ingest.monitor.io`; it is the host for both error events (posted to `/e`) and telemetry pings.
+
+An ingest key alone sends both error events and job pings: with no API key, `$cronitor->job()` and `$monitor->ping()` send their pings with the ingest key. Syncing monitors and every other REST API call need an API key.
 
 ```php
 $cronitor = new Cronitor\Client(null, [
     'environment' => 'production',                         // or CRONITOR_ENVIRONMENT
     'ingestKey' => '<ingest_key>',                         // or CRONITOR_INGEST_KEY
-    // 'ingestUrl' => 'https://cronitor.link', // optional, or CRONITOR_INGEST_URL
+    // 'ingestUrl' => 'https://ingest.monitor.io',         // optional, or CRONITOR_INGEST_URL
     'release' => '2.4.1',                                  // or CRONITOR_RELEASE
     // 'projectRoot' => '/var/www/app',                    // defaults to Composer project root
     // 'maxBreadcrumbs' => 100,                            // ring buffer size per scope
@@ -303,11 +305,11 @@ All options live in `config/cronitor.php`:
 | Key | Env Var | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | `CRONITOR_ENABLED` | `true` | Global on/off switch for the Laravel integration. |
-| `api_key` | `CRONITOR_API_KEY` | `null` | Cronitor REST API key (required for `cronitor:sync` and telemetry pings). |
+| `api_key` | `CRONITOR_API_KEY` | `null` | Cronitor REST API key (required for `cronitor:sync`; telemetry pings use it when it is set). |
 | `api_version` | `CRONITOR_API_VERSION` | `null` | Optional API version passed to `Cronitor\Client`. |
 | `environment` | `CRONITOR_ENVIRONMENT` | `null` | Environment tag attached to pings and error events. |
-| `ingest_key` | `CRONITOR_INGEST_KEY` | `null` | Error App ingest key for error tracking. |
-| `ingest_url` | `CRONITOR_INGEST_URL` | `null` | Ingest host (`https://cronitor.link` by default; EU accounts use `https://eu.cronitor.link`). |
+| `ingest_key` | `CRONITOR_INGEST_KEY` | `null` | Error App ingest key for error tracking. Telemetry pings use it when `api_key` is not set. |
+| `ingest_url` | `CRONITOR_INGEST_URL` | `null` | Ingest host (`https://ingest.monitor.io` by default; EU accounts use `https://eu.ingest.monitor.io`). |
 | `release` | `CRONITOR_RELEASE` | `null` | Application release identifier attached to error events. |
 | `capture_exceptions` | `CRONITOR_CAPTURE_EXCEPTIONS` | `true` | Automatically capture reported exceptions, failed queue jobs, and failed scheduled tasks. |
 | `monitoring` | — | `null` | Queue and scheduler monitoring pings and `cronitor:sync`. `null` enables them only when the `cronitor/laravel` package is installed; `true` opts in, `false` opts out. Error capture is unaffected. |
@@ -525,7 +527,11 @@ $monitor->delete() # destroy the monitor
 
 The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `api_version` and an `environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
-`ingestUrl` (`CRONITOR_INGEST_URL`, default `https://cronitor.link`) is the host that telemetry pings and error events are sent to. Set it to `https://eu.cronitor.link` to use the EU host. A value without a scheme gets `https://`, and a path prefix is kept. It does not change the REST API host (`https://cronitor.io/api`).
+An Error App's ingest key (`ingestKey`, `CRONITOR_INGEST_KEY`) alone sends both error events and job pings. A ping is sent with the API key when one is set, and with the ingest key otherwise. Syncing monitors (`$cronitor->monitors->put()`, `applyConfig()`, `cronitor:sync`) and every other REST API call need an API key.
+
+`ingestUrl` (`CRONITOR_INGEST_URL`, default `https://ingest.monitor.io`) is the host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). A value without a scheme gets `https://`, and a path prefix is kept. It does not change the REST API host (`https://monitor.io/api`).
+
+When a host gives no HTTP response (DNS failure, refused connection, TLS failure, timeout), the same request goes to the next host at once: `https://ingest.monitor.io`, then `https://cronitor.link`, then `https://monitor.io`, for pings and for error events alike. With an EU `ingestUrl` the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and nothing is sent to a US host. A fallback host that answered is tried first for the next 5 minutes of the process. Each host of such a list gets the request once: a request that got no response is not sent to the same host again. Any other `ingestUrl` (a proxy, a test server) is the only host, and an HTTP error response is never retried on another host.
 
 Two timeouts, in seconds, can be set. A value that is not a positive number is ignored and the default is used.
 
@@ -539,7 +545,7 @@ $cronitor = new Cronitor\Client('apiKey123', [
     'apiVersion' => '2020-10-01',
     'environment' => 'staging',
     'ingestKey' => '<ingest_key>',
-    'ingestUrl' => 'https://eu.cronitor.link',
+    'ingestUrl' => 'https://eu.ingest.monitor.io',
     'timeout' => 10,
     'ingestTimeout' => 5,
     'release' => '2.4.1',
@@ -550,6 +556,16 @@ $cronitor = new Cronitor\Client('apiKey123', [
 `print_r()` and `var_dump()` of the client, a monitor, an error app or an error group show `[Filtered]` in place of the API key and the ingest key. The public properties (`$cronitor->apiKey`, `$cronitor->ingestKey`) still hold the keys, and `var_export()`, `serialize()` and `json_encode()` still write them: do not log those.
 
 ## Upgrading
+
+### Unreleased
+
+Nothing has to change in code written for 1.6. These are the differences you may notice:
+
+- **Pings and error events go to `https://ingest.monitor.io` first.** `https://cronitor.link` and then `https://monitor.io` are tried when a host gives no HTTP response. An `ingestUrl` of `https://eu.cronitor.link` sends to `https://eu.ingest.monitor.io` first and stays in the EU. If your network only allows listed hosts, add the new ones.
+- **An ingest key alone sends job pings.** With no API key, `$cronitor->job()`, `$monitor->ping()` and the Laravel queue and scheduler monitoring send pings with the ingest key; before, they sent nothing.
+- **A ping or an error event that cannot connect may take longer.** Each host in the list waits up to `ingestTimeout`.
+- **REST API calls go to `https://monitor.io/api`.** Monitor sync, the YAML config, error apps, error groups and `cronitor:sync` used `https://cronitor.io/api`; the paths and the API key are the same. There is no fallback host for these calls. If your network only allows listed hosts, add `monitor.io`.
+- **The constants `Cronitor\Monitor::BASE_PING_API_URL` and `BASE_FALLBACK_PING_API_URL` are deprecated.** The SDK does not read them.
 
 ### 1.6.0
 
